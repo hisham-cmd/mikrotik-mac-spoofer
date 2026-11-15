@@ -1691,33 +1691,49 @@ async function loadCapturedCredentials() {
 async function checkLastuser() {
   const btn = document.getElementById('btnCaptureCheck');
   const display = document.getElementById('capLastuserDisplay');
+  const valEl = document.getElementById('capLastuserValue');
+  const extrasEl = document.getElementById('capLastuserExtras');
   btn.disabled = true;
   btn.textContent = '⏳ جاري الفحص...';
   try {
-    const r = await API.get('/api/capture/check?url=http://m.net');
+    const baseUrl = (document.getElementById('hsUrl')?.value || '').trim();
+    const statusPath = (document.getElementById('hsStatus')?.value || '/status').trim();
+    const qs = new URLSearchParams();
+    if (baseUrl) qs.set('url', baseUrl);
+    if (statusPath) qs.set('status', statusPath);
+    const r = await API.get('/api/capture/check' + (qs.toString() ? '?' + qs.toString() : ''));
     const v = r.value || {};
     display.style.display = 'block';
+    if (!r.isSuccess) {
+      valEl.textContent = 'تعذّر جلب lastuser';
+      valEl.style.color = '#ef4444';
+      const triedList = Array.isArray(r.tried) ? r.tried.map(t => t.url).join(' ، ') : '';
+      extrasEl.textContent = (r.error || 'خطأ غير معروف') + (triedList ? ' | جُرّبت: ' + triedList : '');
+      toast('❌ ' + (r.error || 'تعذّر جلب lastuser'), 'e');
+      return;
+    }
     if (v.lastuser) {
-      document.getElementById('capLastuserValue').textContent = v.lastuser;
-      document.getElementById('capLastuserValue').style.color = '#4ade80';
-      document.getElementById('capLastuserExtras').textContent = 'البايت: ' + (v.bytes || '?') + ' | الوقت: ' + (v.time || '?') + 's | الحالة: HTTP ' + v.httpStatus;
+      valEl.textContent = v.lastuser;
+      valEl.style.color = '#4ade80';
+      extrasEl.textContent = 'المصدر: ' + (v.url || '?') + ' | البايت: ' + (v.bytes || '?') + ' | الوقت: ' + (v.time || '?') + 's | HTTP ' + v.httpStatus;
       toast('✅ تم اكتشاف lastuser: ' + v.lastuser, 's');
       loadCapturedCredentials();
     } else if (v.sessionActive) {
-      document.getElementById('capLastuserValue').textContent = 'جلسة نشطة (لا يوجد lastuser)';
-      document.getElementById('capLastuserValue').style.color = '#eab308';
-      document.getElementById('capLastuserExtras').textContent = 'حجم الصفحة: ' + (v.htmlLength || '?') + 'b | HTTP ' + v.httpStatus;
+      valEl.textContent = 'جلسة نشطة (لا يوجد lastuser)';
+      valEl.style.color = '#eab308';
+      extrasEl.textContent = 'حجم الصفحة: ' + (v.htmlLength || '?') + 'b | HTTP ' + v.httpStatus;
     } else {
-      document.getElementById('capLastuserValue').textContent = 'لا توجد جلسة نشطة';
-      document.getElementById('capLastuserValue').style.color = '#ef4444';
-      document.getElementById('capLastuserExtras').textContent = 'حجم الصفحة: ' + (v.htmlLength || '?') + 'b | HTTP ' + v.httpStatus;
+      valEl.textContent = 'لا توجد جلسة نشطة';
+      valEl.style.color = '#ef4444';
+      extrasEl.textContent = 'حجم الصفحة: ' + (v.htmlLength || '?') + 'b | HTTP ' + v.httpStatus + (v.rawSnippet ? ' | ' + v.rawSnippet.slice(0, 160) : '');
       toast('⚠️ لا توجد جلسة نشطة', 'w');
     }
   } catch (e) {
     toast('❌ خطأ في الفحص: ' + e.message, 'e');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔍 فحص lastuser';
   }
-  btn.disabled = false;
-  btn.textContent = '🔍 فحص lastuser';
 }
 
 document.addEventListener('DOMContentLoaded', function() {

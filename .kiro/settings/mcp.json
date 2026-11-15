@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "llm-hub": {
+      "url": "http://127.0.0.1:4000/mcp",
+      "headers": {
+        "Authorization": "Bearer kgs_9f2c8e4b7a1d5f3c6b0e8a2d4c7f9b1e"
+      }
+    },
+    "graphify": {
+      "command": "npx",
+      "args": ["-y", "@graphify/mcp@latest"]
+    }
+  }
+}

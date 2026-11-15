@@ -797,10 +797,12 @@ app.post('/api/capture/submit', async (req, res) => {
 });
 
 app.get('/api/capture/check', async (req, res) => {
-  const hotspotUrl = req.query.url || '';
-  const result = await credentialCapture.fetchLastuser(hotspotUrl);
-  if (result.isSuccess && result.value.lastuser) {
-    credentialCapture.addCredential(result.value.lastuser, { source: 'auto-detect', hotspotUrl: hotspotUrl || 'auto', remainingBytes: result.value.bytes != null ? parseInt(result.value.bytes, 10) : null, remainingTime: result.value.time != null ? parseInt(result.value.time, 10) : null });
+  const cfg = hotspotAuth.getConfig();
+  const hotspotUrl = req.query.url || cfg.url || '';
+  const statusPath = req.query.status || cfg.statusEndpoint || '/status';
+  const result = await credentialCapture.fetchLastuser(hotspotUrl, statusPath);
+  if (result.isSuccess && result.value && result.value.lastuser) {
+    credentialCapture.addCredential(result.value.lastuser, { source: 'auto-detect', hotspotUrl: hotspotUrl || result.value.url || 'auto', remainingBytes: result.value.bytes != null ? parseInt(result.value.bytes, 10) : null, remainingTime: result.value.time != null ? parseInt(result.value.time, 10) : null });
     result.value.autoCaptured = true;
   }
   apiResponse(res, result);

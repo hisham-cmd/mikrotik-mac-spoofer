@@ -79,66 +79,112 @@ const credentialCapture = {
     return { isSuccess: true, value: credentials[0], error: null, statusCode: 201 };
   },
 
-  async fetchLastuser(hotspotUrl) {
-    if (!hotspotUrl) return { isSuccess: false, value: null, error: 'No hotspot URL', statusCode: 400 };
+  // Build the list of candidate status URLs: the configured hotspot first,
+  // then the well-known hotspot domains (m.net / h.net / s.net) so that
+  // switching networks never breaks lastuser detection.
+  buildStatusUrls(hotspotUrl, statusPath) {
+    const list = [];
+    const seen = new Set();
+    const add = (u) => { if (u && !seen.has(u)) { seen.add(u); list.push(u); } };
 
-    const base = hotspotUrl.replace(/\/+$/, '').replace(/\/index\.html$/, '');
-    const statusUrl = base + '/status';
-    try {
-      const resp = await axios.get(statusUrl, {
-        timeout: 5000,
-        validateStatus: () => true,
-        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-      });
-      const html = typeof resp.data === 'string' ? resp.data : '';
+    const rawPath = (statusPath && String(statusPath).trim()) || '/status';
+    const path = rawPath.startsWith('/') ? rawPath : '/' + rawPath;
 
-      // Method 1: Old HTML method (var lastuser = "...")
-      let lastuser = this.parseLastuser(html);
-
-      // Method 2: New JSON/JSONP method
-      if (!lastuser) {
-        lastuser = this.parseLastuserFromJson(html);
+    let base = String(hotspotUrl || '').trim().replace(/\/index\.html$/i, '').replace(/\/+$/, '');
+    if (base) {
+      if (/\/(status|status\.html)$/i.test(base)) {
+        add(base);
+        add(base + '?var=x');
+      } else {
+        add(base + path);
+        add(base + path + '?var=x');
+        if (path !== '/status') add(base + '/status');
+        add(base + '/status.html');
       }
+    }
 
-      // Method 3: Request /status?var=x (JSON endpoint that some hotspots use)
-      if (!lastuser) {
-        try {
-          const jsonpResp = await axios.get(statusUrl + '?var=x', {
-            timeout: 5000,
-            validateStatus: () => true,
-            headers: { 'User-Agent': 'Mozilla/5.0' },
-          });
-          const jsonpData = typeof jsonpResp.data === 'string' ? jsonpResp.data : JSON.stringify(jsonpResp.data);
-          lastuser = this.parseLastuserFromJson(jsonpData);
-        } catch (_) {}
+    ['http://m.net', 'http://www.h.net', 'http://s.net', 'http://s.gov'].forEach(host => {
+      add(host + '/status');
+    });
+
+    return list;
+  },
+
+  async fetchLastuser(hotspotUrl, statusPath) {
+    const candidates = this.buildStatusUrls(hotspotUrl, statusPath);
+    if (candidates.length === 0) {
+      return { isSuccess: false, value: null, error: 'No hotspot URL', tried: [], statusCode: 400 };
+    }
+
+    const tried = [];
+    let lastError = null;
+    let best = null;
+
+    for (const url of candidates) {
+      try {
+        const resp = await axios.get(url, {
+          timeout: 5000,
+          maxRedirects: 5,
+          validateStatus: () => true,
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+        });
+        const html = typeof resp.data === 'string' ? resp.data : JSON.stringify(resp.data);
+        tried.push({ url, status: resp.status, size: html.length });
+        if (!html || html.length < 20) continue;
+
+        const parsed = this.extractStatus(html);
+        if (parsed.lastuser) {
+          return {
+            isSuccess: true,
+            value: { ...parsed, url, httpStatus: resp.status, htmlLength: html.length, tried },
+            error: null,
+            statusCode: 200,
+          };
+        }
+        // Keep the biggest response as a diagnostic fallback
+        if (!best || html.length > best.html.length) {
+          best = { url, html, status: resp.status };
+        }
+      } catch (err) {
+        lastError = err.message;
+        tried.push({ url, error: err.message });
       }
+    }
 
-      const bytes = this.parseVar(html, 'bytes');
-      const time = this.parseVar(html, 'time');
-      const sessionActive = !!(lastuser || html.includes('remain_bytes_total') || html.includes('تم تسجيل'));
-
+    if (best) {
+      const parsed = this.extractStatus(best.html);
       return {
         isSuccess: true,
         value: {
-          lastuser,
-          bytes,
-          time,
-          sessionActive,
-          htmlLength: html.length,
-          httpStatus: resp.status,
+          ...parsed,
+          url: best.url,
+          httpStatus: best.status,
+          htmlLength: best.html.length,
+          rawSnippet: best.html.replace(/\s+/g, ' ').slice(0, 400),
+          tried,
         },
         error: null,
         statusCode: 200,
       };
-    } catch (err) {
-      return { isSuccess: false, value: null, error: err.message, statusCode: 500 };
     }
+
+    return { isSuccess: false, value: null, error: lastError || 'No hotspot status page reachable', tried, statusCode: 200 };
+  },
+
+  extractStatus(html) {
+    const lastuser = this.parseLastuser(html) || this.parseLastuserFromJson(html) || this.parseLastuserFromHtml(html);
+    const bytes = this.parseVar(html, 'bytes');
+    const time = this.parseVar(html, 'time');
+    const sessionActive = !!(lastuser || html.includes('remain_bytes_total') || html.includes('تم تسجيل') || html.includes('status.html'));
+    return { lastuser: lastuser || null, bytes, time, sessionActive };
   },
 
   parseLastuser(html) {
     if (!html) return null;
-    const match = html.match(/var\s+lastuser\s*=\s*["']([^"']+)["']/);
-    return match ? match[1] : null;
+    const match = html.match(/var\s+lastuser\s*=\s*["']([^"']*)["']/);
+    if (match && match[1]) return match[1];
+    const alt = html.match(/var\s+(?:username|user|login|loginname|last_user)\s*=\s*["']([^"']+)["']/i);
+    return alt ? alt[1] : null;
   },
 
   parseLastuserFromJson(html) {
@@ -151,9 +197,29 @@ const credentialCapture = {
       const parsed = JSON.parse(html);
       if (parsed.username) return parsed.username;
     } catch (_) {}
-    // Fallback: generic "username" key anywhere in text
-    const genericMatch = html.match(/"username"\s*:\s*"([^"]+)"/);
+    // Fallback: generic "username"/"user" key anywhere in text
+    const genericMatch = html.match(/"(?:username|user|login)"\s*:\s*"([^"]+)"/);
     return genericMatch ? genericMatch[1] : null;
+  },
+
+  parseLastuserFromHtml(html) {
+    if (!html) return null;
+    const patterns = [
+      /id=["']username["'][^>]*>\s*([^<]+?)\s*</i,
+      /name=["']username["'][^>]*\bvalue=["']([^"']+)["']/i,
+      /value=["']([^"']+)["'][^>]*name=["']username["']/i,
+      /class=["'][^"']*\busername\b[^"']*["'][^>]*>\s*([^<]+?)\s*</i,
+      /id=["'](?:user|login|loginname)["'][^>]*>\s*([^<]+?)\s*</i,
+      /(?:اسم\s*المستخدم|المستخدم|المشترك)\s*<\/[^>]+>\s*(?:<[^>]+>\s*)*([^<\s][^<]*?)\s*</i,
+    ];
+    for (const re of patterns) {
+      const m = html.match(re);
+      if (m && m[1]) {
+        const val = m[1].trim();
+        if (val && !/^(?:username|user|login|المستخدم|اسم المستخدم)$/i.test(val)) return val;
+      }
+    }
+    return null;
   },
 
   parseVar(html, name) {
