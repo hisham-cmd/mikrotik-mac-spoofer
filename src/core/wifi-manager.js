@@ -116,11 +116,19 @@ const wifiManager = {
         logger.info(`Spoofing MAC (attempt ${attempt}/${RETRY_COUNT}): ${targetMac}`);
         const args = ['-NewMac', targetMac];
         if (options.noLaaFix) args.push('-NoLaaFix');
+        if (options.adapterName) args.push('-AdapterName', options.adapterName);
+        if (options.ssid) args.push('-Ssid', options.ssid);
+        
         const result = await runPowerShell(SPOOF_SCRIPT, args);
         if (result.success) {
           logger.info(`MAC spoofed: ${result.oldMac} -> ${result.newMac}`);
           await this._waitForConnection(RECONNECT_DELAY);
-          const ret = { oldMac: result.oldMac, newMac: result.newMac };
+          const ret = { 
+            success: true,
+            oldMac: result.oldMac, 
+            newMac: result.newMac,
+            targetMac: targetMac
+          };
           if (result.warning) {
             logger.warn('MAC spoof warning', result.warning);
             ret.warning = result.warning;

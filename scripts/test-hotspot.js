@@ -1,6 +1,7 @@
 const axios = require('axios');
 const { execFileSync } = require('child_process');
 const path = require('path');
+const credentialCapture = require(path.join(__dirname, '..', 'src', 'core', 'credential-capture'));
 
 async function testUrl(label, url) {
   console.log(`\n[${label}] Testing: ${url}`);
@@ -16,7 +17,9 @@ async function testUrl(label, url) {
     console.log(`  Time: ${elapsed}ms`);
     console.log(`  Size: ${html.length}b`);
     console.log(`  Content-Type: ${resp.headers['content-type'] || 'N/A'}`);
-    console.log(`  Session: ${html.includes('remain_bytes_total') || html.includes('تم تسجيل')}`);
+    const parsed = credentialCapture.extractStatus(html);
+    console.log(`  Session: ${parsed.sessionActive}`);
+    console.log(`  lastuser: ${parsed.lastuser || 'N/A'} | bytes: ${parsed.bytes || 'N/A'} | time: ${parsed.time || 'N/A'}`);
     console.log(`  Preview: ${html.substring(0, 200).replace(/\n/g, '\\n')}`);
   } catch (err) {
     console.log(`  ERROR: ${err.message} (${err.code || 'N/A'})`);
@@ -51,12 +54,12 @@ async function main() {
 
   console.log('\n--- Testing URLs ---');
   const urls = [
+    ...credentialCapture.buildStatusUrls('', '/status').map(url => ({ label: url, url })),
     { label: 'm.net', url: 'http://m.net/' },
-    { label: 'm.net/index', url: 'http://m.net/index.html' },
     { label: 'm.net/login', url: 'http://m.net/login' },
     { label: 'Gateway', url: gatewayIp ? `http://${gatewayIp}/` : null },
     { label: 'Gateway/index', url: gatewayIp ? `http://${gatewayIp}/index.html` : null },
-    { label: 'Gateway/login', url: gatewayIp ? `http://${gatewayIp}/login` : null },
+    { label: 'Gateway/status', url: gatewayIp ? `http://${gatewayIp}/status` : null },
     { label: 'Google', url: 'http://google.com/' },
   ];
 

@@ -242,6 +242,7 @@
         <button class="btn btn-danger btn-sm" id="btnProbe" style="background:linear-gradient(135deg,#dc2626,#b91c1c);border:none;color:#fff;padding:4px 10px;border-radius:8px;cursor:pointer;font-size:.78rem">🎯 مسح يقيني</button>
         <button class="btn btn-p btn-sm" id="btnSessionDetect" style="background:linear-gradient(135deg,#6366f1,#4f46e5);border:none;color:#fff;padding:4px 10px;border-radius:8px;cursor:pointer;font-size:.78rem">📡 كشف الجلسات</button>
         <button class="btn btn-sm" id="btnAddManual" style="background:rgba(168,85,247,0.2);border:1px solid rgba(168,85,247,0.3);color:#a78bfa;padding:4px 10px;border-radius:8px;cursor:pointer;font-size:.78rem">➕ إضافة جهاز يدوي</button>
+        <button id="btnShowHackableOnly" class="btn btn-sm" style="background:rgba(34,197,94,0.1);border:1px solid rgba(34,197,94,0.2);color:#22c55e;font-size:.7rem;padding:4px 10px">🔥 عرض القابلة للاختراق فقط</button>
       </div>
     </div>
     <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:10px;font-size:.78rem;color:rgba(255,255,255,0.45)">
@@ -767,6 +768,70 @@ async function loadLog(){
 }
 
 let scanData=null;
+let showHackableOnly = false;
+
+function renderScanTable(d) {
+  const hosts = d.hosts || [];
+  const tb = document.getElementById('scanTBody');
+  const scanSsid = d.ssid || '-';
+  const sCountEl = document.getElementById('sCount');
+  
+  // تصفية الأجهزة إذا كان التصفية مفعلة
+  let filteredHosts = hosts;
+  if (showHackableOnly) {
+    filteredHosts = hosts.filter(h => h.isPotentialHotspotUser);
+  }
+  
+  // تحديث العداد ليعرض عدد الأجهزة بعد التصفية
+  const potentialCount = d.potentialUserCount || 0;
+  if (showHackableOnly) {
+    sCountEl.textContent = filteredHosts.length + ' 🔥' + filteredHosts.length;
+  } else {
+    if (potentialCount > 0) {
+      sCountEl.textContent = d.totalFound + ' 🔥' + potentialCount;
+    } else {
+      sCountEl.textContent = d.totalFound || 0;
+    }
+  }
+  
+  if(!filteredHosts.length) {
+    tb.innerHTML=`<tr><td colspan="10" style="text-align:center;color:rgba(255,255,255,0.3)">${showHackableOnly ? 'لا توجد أجهزة قابلة للاختراق' : 'لا توجد أجهزة'}</td></tr>`;
+  } else {
+    tb.innerHTML=filteredHosts.map((h,i)=>{
+      const devColors={'MikroTik':'#f59e0b','Windows Device':'#3b82f6','Linux/Mac Device':'#22c55e','Web Server':'#a78bfa','Client Device':'rgba(255,255,255,0.5)','Unknown':'rgba(255,255,255,0.35)','Named Device':'#a78bfa'};
+      for(const k in devColors){if((h.deviceType||'').startsWith(k)){devColors[k]=devColors[k];break}}
+      const vc=devColors[h.deviceType]||'#818cf8';
+      const typeIcon=h.isGateway?'🚪':(h.isConfirmed?'✅':h.hasUniqueMac?'📱':'🔄');
+      const noMac=h.mac==='N/A'||!h.mac;
+      const macDisplay=noMac
+        ? `<span style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.2);color:rgba(255,255,255,0.35)" onclick="event.stopPropagation();openManualAdd('${h.ip}')" title="انقر لتعيين MAC يدوي">🔁 تعيين MAC</span>`
+        : h.mac;
+      const hostnameDisplay=h.hostname?`<span style="color:rgba(255,255,255,0.5);font-size:.65rem;display:block">${h.hostname}</span>`:'';
+      const ssidDisplay=h.ssid||scanSsid;
+      const hotspotBadge=h.isPotentialHotspotUser?'<span style="background:rgba(34,197,94,0.2);color:#22c55e;font-size:.6rem;padding:1px 6px;border-radius:4px;border:1px solid rgba(34,197,94,0.3)">🔥 جلسة محتملة</span>':'';
+      const portsInfo=h.portCount>0?`<span style="color:#22c55e;font-size:.6rem;display:block">منافذ مفتوحة: ${h.openPorts||''}</span>`:'';
+      const netTag=h.networkTag||'-';
+      const isSameNet=h.isSameSubnetAsGateway;
+      const netBadge=isSameNet
+        ?`<span style="background:rgba(99,102,241,0.2);color:#818cf8;font-size:.6rem;padding:1px 5px;border-radius:4px;border:1px solid rgba(99,102,241,0.3)">🔥 ${netTag}</span>`
+        :`<span style="color:rgba(255,255,255,0.25);font-size:.6rem">${netTag}</span>`;
+      const netBg=isSameNet?'rgba(99,102,241,0.03)':'transparent';
+      const isFav=h.isFavorite;
+      const starHtml=noMac?'<span style="color:rgba(255,255,255,0.06);font-size:.9rem">☆</span>':(isFav===true?'<span style="cursor:pointer;font-size:1rem;color:#fbbf24" onclick="event.stopPropagation();toggleFavorite(\''+h.mac+'\',this)">⭐</span>':'<span style="cursor:pointer;font-size:1rem;color:rgba(255,255,255,0.15);transition:color .2s" onclick="event.stopPropagation();toggleFavorite(\''+h.mac+'\',this)" onmouseover="this.style.color=\'rgba(255,255,255,0.6)\'" onmouseout="this.style.color=\'rgba(255,255,255,0.15)\'">☆</span>');
+      return `<tr${h.isPotentialHotspotUser?' style="background:rgba(34,197,94,0.05)"':''} data-ispot="${h.isPotentialHotspotUser?'1':'0'}" style="${h.isPotentialHotspotUser?'':'background:'+netBg}"><td style="text-align:center">${starHtml}</td><td>${i+1}</td><td dir="ltr">${h.ip}${hostnameDisplay}${portsInfo}</td>
+      <td dir="ltr" style="font-family:'Courier New',monospace;font-size:.7rem">${macDisplay}</td>
+      <td style="font-size:.65rem;color:rgba(255,255,255,0.4);max-width:120px;overflow:hidden;text-overflow:ellipsis">${ssidDisplay}</td>
+      <td style="font-size:.6rem;text-align:center">${netBadge}</td>
+      <td><span style="color:${vc};font-size:.75rem">${h.deviceType||h.vendor||'Unknown'}</span> ${hotspotBadge}${h.isConfirmed?'<span style="background:rgba(34,197,94,0.2);color:#22c55e;font-size:.6rem;padding:1px 5px;border-radius:4px;margin-right:3px">✔ مؤكد</span>':''}</td>
+      <td style="font-size:.65rem;color:rgba(255,255,255,0.4)">${h.source||'-'}</td>
+      <td>${typeIcon}</td>
+      <td style="display:flex;gap:3px;flex-wrap:wrap">
+        ${h.isGateway?'<span style="color:rgba(255,255,255,0.3);font-size:.7rem;padding:4px 8px">🚪 البوابة</span>':(h.hasUniqueMac||h.isConfirmed)&&h.mac&&h.mac!=='N/A'&&!h.duplicateOui?`<button class="btn btn-s btn-sm" onclick='hijackTarget(${JSON.stringify({ip:h.ip,mac:h.mac,vendor:h.deviceType||h.vendor,ssid:h.ssid||scanSsid}).replace(/'/g,"\\'")})'>🎯 اختراق</button>`:h.duplicateOui?'<span style="color:rgba(255,255,255,0.15);font-size:.65rem">🔁 OUI مشترك</span>':'<span style="color:rgba(255,255,255,0.15);font-size:.65rem">⚙️ proxy</span>'}
+        ${h.isGateway?'':`<button class="btn btn-d btn-sm" onclick='disconnectTarget(${JSON.stringify({ip:h.ip,mac:h.mac}).replace(/'/g,"\\'")})'>🔌 فصل</button>`}
+      </td></tr>`
+    }).join('');
+  }
+}
 
 async function scanNetwork(mode){
   const btnProbe=document.getElementById('btnProbe');
@@ -841,49 +906,14 @@ async function scanNetwork(mode){
         netInfo.style.display='inline';
       }
     }
-    const hosts=d.hosts||[];const tb=document.getElementById('scanTBody');
+    const hosts=d.hosts||[];
 
     const typeLabels={'router-query':'📡 من الراوتر','fallback':'🔍 مسح احتياطي','deep-scan':'🔍 فحص عميق','arp-only':'📡 ARP','real-probe':'🎯 مسح يقيني','unknown':'غير معروف'};
     st.textContent='المصدر: '+(typeLabels[d.source]||d.source)+(d.apiAvailable?' (API الراوتر متصل)':'')+(d.apiError?' (API الراوتر: '+d.apiError+')':'');
-
-    const scanSsid=d.ssid||'-';
-    if(!hosts.length){tb.innerHTML='<tr><td colspan="10" style="text-align:center;color:rgba(255,255,255,0.3)">لا توجد أجهزة</td></tr>'}
-    else{
-      tb.innerHTML=hosts.map((h,i)=>{
-        const devColors={'MikroTik':'#f59e0b','Windows Device':'#3b82f6','Linux/Mac Device':'#22c55e','Web Server':'#a78bfa','Client Device':'rgba(255,255,255,0.5)','Unknown':'rgba(255,255,255,0.35)','Named Device':'#a78bfa'};
-        for(const k in devColors){if((h.deviceType||'').startsWith(k)){devColors[k]=devColors[k];break}}
-        const vc=devColors[h.deviceType]||'#818cf8';
-        const typeIcon=h.isGateway?'🚪':(h.isConfirmed?'✅':h.hasUniqueMac?'📱':'🔄');
-        const noMac=h.mac==='N/A'||!h.mac;
-        const macDisplay=noMac
-          ? `<span style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.2);color:rgba(255,255,255,0.35)" onclick="event.stopPropagation();openManualAdd('${h.ip}')" title="انقر لتعيين MAC يدوي">🔁 تعيين MAC</span>`
-          : h.mac;
-        const hostnameDisplay=h.hostname?`<span style="color:rgba(255,255,255,0.5);font-size:.65rem;display:block">${h.hostname}</span>`:'';
-        const ssidDisplay=h.ssid||scanSsid;
-        const hotspotBadge=h.isPotentialHotspotUser?'<span style="background:rgba(34,197,94,0.2);color:#22c55e;font-size:.6rem;padding:1px 6px;border-radius:4px;border:1px solid rgba(34,197,94,0.3)">🔥 جلسة محتملة</span>':'';
-        const sortKey=h.isPotentialHotspotUser?'0'+i:i;
-        const portsInfo=h.portCount>0?`<span style="color:#22c55e;font-size:.6rem;display:block">منافذ مفتوحة: ${h.openPorts||''}</span>`:'';
-        const netTag=h.networkTag||'-';
-        const isSameNet=h.isSameSubnetAsGateway;
-        const netBadge=isSameNet
-          ?`<span style="background:rgba(99,102,241,0.2);color:#818cf8;font-size:.6rem;padding:1px 5px;border-radius:4px;border:1px solid rgba(99,102,241,0.3)">🔥 ${netTag}</span>`
-          :`<span style="color:rgba(255,255,255,0.25);font-size:.6rem">${netTag}</span>`;
-        const netBg=isSameNet?'rgba(99,102,241,0.03)':'transparent';
-        const isFav=h.isFavorite;
-        const starHtml=noMac?'<span style="color:rgba(255,255,255,0.06);font-size:.9rem">☆</span>':(isFav===true?'<span style="cursor:pointer;font-size:1rem;color:#fbbf24" onclick="event.stopPropagation();toggleFavorite(\''+h.mac+'\',this)">⭐</span>':'<span style="cursor:pointer;font-size:1rem;color:rgba(255,255,255,0.15);transition:color .2s" onclick="event.stopPropagation();toggleFavorite(\''+h.mac+'\',this)" onmouseover="this.style.color=\'rgba(255,255,255,0.6)\'" onmouseout="this.style.color=\'rgba(255,255,255,0.15)\'">☆</span>');
-        return `<tr${h.isPotentialHotspotUser?' style="background:rgba(34,197,94,0.05)"':''} data-ispot="${h.isPotentialHotspotUser?'1':'0'}" style="${h.isPotentialHotspotUser?'':'background:'+netBg}"><td style="text-align:center">${starHtml}</td><td>${i+1}</td><td dir="ltr">${h.ip}${hostnameDisplay}${portsInfo}</td>
-        <td dir="ltr" style="font-family:'Courier New',monospace;font-size:.7rem">${macDisplay}</td>
-        <td style="font-size:.65rem;color:rgba(255,255,255,0.4);max-width:120px;overflow:hidden;text-overflow:ellipsis">${ssidDisplay}</td>
-        <td style="font-size:.6rem;text-align:center">${netBadge}</td>
-        <td><span style="color:${vc};font-size:.75rem">${h.deviceType||h.vendor||'Unknown'}</span> ${hotspotBadge}${h.isConfirmed?'<span style="background:rgba(34,197,94,0.2);color:#22c55e;font-size:.6rem;padding:1px 5px;border-radius:4px;margin-right:3px">✔ مؤكد</span>':''}</td>
-        <td style="font-size:.65rem;color:rgba(255,255,255,0.4)">${h.source||'-'}</td>
-        <td>${typeIcon}</td>
-        <td style="display:flex;gap:3px;flex-wrap:wrap">
-          ${h.isGateway?'<span style="color:rgba(255,255,255,0.3);font-size:.7rem;padding:4px 8px">🚪 البوابة</span>':(h.hasUniqueMac||h.isConfirmed)&&h.mac&&h.mac!=='N/A'&&!h.duplicateOui?`<button class="btn btn-s btn-sm" onclick='hijackTarget(${JSON.stringify({ip:h.ip,mac:h.mac,vendor:h.deviceType||h.vendor,ssid:h.ssid||scanSsid}).replace(/'/g,"\\'")})'>🎯 اختراق</button>`:h.duplicateOui?'<span style="color:rgba(255,255,255,0.15);font-size:.65rem">🔁 OUI مشترك</span>':'<span style="color:rgba(255,255,255,0.15);font-size:.65rem">⚙️ proxy</span>'}
-          ${h.isGateway?'':`<button class="btn btn-d btn-sm" onclick='disconnectTarget(${JSON.stringify({ip:h.ip,mac:h.mac}).replace(/'/g,"\\'")})'>🔌 فصل</button>`}
-        </td></tr>`
-      }).join('')
-    }
+    
+    // تحديث البيانات المخزنة وعرض الجدول
+    scanData = d;
+    renderScanTable(d);
     loadScanHistory();
     st.textContent+=' — '+new Date().toLocaleTimeString('ar-SA')
   }catch(e){toast(e.message,'e');st.textContent='خطأ';stepsEl.style.display='none';clearInterval(anim)}
@@ -1969,6 +1999,16 @@ document.getElementById('macHotspotFilter').addEventListener('click',function(){
 document.getElementById('btnScan').addEventListener('click',()=>scanNetwork());
 document.getElementById('btnScanArp').addEventListener('click',()=>scanNetwork('arp'));
 document.getElementById('btnProbe').addEventListener('click',()=>scanNetwork('probe'));
+document.getElementById('btnShowHackableOnly').addEventListener('click', function() {
+  showHackableOnly = !showHackableOnly;
+  this.classList.toggle('active');
+  this.textContent = showHackableOnly ? '🔥 عرض الجميع ON' : '🔥 عرض القابلة للاختراق فقط';
+  
+  // إعادة عرض البيانات إذا كانت موجودة
+  if (scanData && scanData.hosts) {
+    renderScanTable(scanData);
+  }
+});
 
 loadStatus();loadCards();loadLog();loadHijackState();loadBrute();loadScanHistory();updateCurrentMac();loadHsConfig();loadMacDevices();
 setInterval(loadStatus,5000);setInterval(loadCards,15000);setInterval(loadLog,10000);setInterval(loadHijackState,3000);setInterval(loadBrute,2000);setInterval(loadScanHistory,15000);setInterval(loadMacDevices,15000)

@@ -963,6 +963,24 @@ const deepScanner = {
       }
     }
 
+    // Force ARP population for discovered devices with missing MACs
+    logger.info(`[PROBE] إجبار ARP على التعرف على الأجهزة المكتشفة...`);
+    const devicesNeedingMAC = allDevices.filter(d => d.mac === 'N/A' && d.ip !== gateway && d.ip !== ourIp);
+    if (devicesNeedingMAC.length > 0) {
+      logger.info(`[PROBE] إرسال ping لـ ${devicesNeedingMAC.length} جهاز لملء ARP cache...`);
+      const forcePing = (ip) => new Promise(r => {
+        execFile('ping', ['-n', '1', '-w', '300', ip], { timeout: 1000 }, () => r());
+      });
+      const batchSize = 20;
+      for (let b = 0; b < devicesNeedingMAC.length; b += batchSize) {
+        const batch = devicesNeedingMAC.slice(b, b + batchSize);
+        await Promise.all(batch.map(d => forcePing(d.ip)));
+      }
+      // Wait for ARP cache to populate
+      await new Promise(r => setTimeout(r, 500));
+      logger.info(`[PROBE] انتظار 500ms لتحديث ARP cache...`);
+    }
+
     logger.info(`[PROBE] إعادة قراءة ARP cache للأجهزة الصامتة...`);
     try {
       const arpAfter = await new Promise(r => execFile('arp', ['-a'], { timeout: 5000 }, (err, out) => {
@@ -1182,3 +1200,176 @@ function filterDuplicateOui(result) {
 
 module.exports = deepScanner;
 module.exports.filterDuplicateOui = filterDuplicateOui;
+
+// دالة جديدة لتصفية وعرض الأجهزة ذات MAC الحقيقي فقط
+function filterRealMacDevices(result) {
+  if (!result || !result.isSuccess || !result.value) return result;
+  const hosts = result.value.hosts;
+  if (!Array.isArray(hosts) || hosts.length === 0) return result;
+  
+  const invalidMacPatterns = [
+    '00:00:00:00:00:00',
+    'FF:FF:FF:FF:FF:FF',
+    '01:00:5E',
+    '33:33:',
+    '01:80:C2:00:00:00',
+    '01:00:0C:CC:CC:CC',
+    '01:00:0C:CC:CC:CD'
+  ];
+  
+  const realDevices = [];
+  let realMacCount = 0;
+  let randomMacCount = 0;
+  let vendorStats = {};
+  
+  for (const host of hosts) {
+    // تخطي الأجهزة بدون MAC
+    if (!host.mac || host.mac === 'N/A' || host.mac === 'unknown') continue;
+    
+    const mac = host.mac.toUpperCase();
+    let isValidMac = true;
+    
+    // التحقق من صحة تنسيق MAC
+    if (!/^([0-9A-F]{2}[:-]){5}[0-9A-F]{2}$/.test(mac)) {
+      isValidMac = false;
+    }
+    
+    // التحقق من MACs غير صالحة
+    for (const pattern of invalidMacPatterns) {
+      if (mac.startsWith(pattern)) {
+        isValidMac = false;
+        break;
+      }
+    }
+    
+    // تخطي MACs متعددة الإرسال (multicast)
+    if (isValidMac) {
+      const firstOctet = parseInt(mac.substring(0, 2), 16);
+      if ((firstOctet & 0x01) === 0x01) {
+        isValidMac = false; // multicast MAC
+      }
+    }
+    
+    if (isValidMac) {
+      // إضافة معلومات إضافية
+      host.hasRealMac = true;
+      host.macType = 'Real';
+      host.displayMac = mac; // تأكد من عرض MAC بشكل صحيح
+      
+      // تحديد نوع الجهاز بناءً على الـ OUI
+      const oui = mac.substring(0, 8);
+      let vendor = 'Unknown';
+      let deviceType = 'Client Device';
+      
+      // البحث في قاعدة بيانات البائعين
+      for (const [prefix, vendorName] of Object.entries(VENDOR_DB)) {
+        if (mac.startsWith(prefix)) {
+          vendor = vendorName;
+          break;
+        }
+      }
+      
+      // تحديد نوع الجهاز بناءً على البائع
+      if (vendor.includes('Apple')) deviceType = 'Apple Device';
+      else if (vendor.includes('MikroTik')) deviceType = 'Router';
+      else if (vendor.includes('Samsung')) deviceType = 'Samsung Device';
+      else if (vendor.includes('Intel') || vendor.includes('Dell') || vendor.includes('HP') || vendor.includes('Lenovo')) deviceType = 'Computer';
+      else if (vendor.includes('TP-Link') || vendor.includes('D-Link') || vendor.includes('Netgear') || vendor.includes('Cisco')) deviceType = 'Network Device';
+      else if (vendor.includes('Google')) deviceType = 'Google Device';
+      else if (vendor.includes('Amazon')) deviceType = 'Amazon Device';
+      else if (vendor.includes('Microsoft')) deviceType = 'Microsoft Device';
+      
+      host.vendor = vendor;
+      host.deviceType = deviceType;
+      
+      // تحديد إذا كان MAC عشوائي (البت الثاني من أول أوكتت هو 1)
+      const firstOctet = parseInt(mac.substring(0, 2), 16);
+      const isRandomMac = ((firstOctet & 0x02) === 0x02);
+      host.isRandomMac = isRandomMac;
+      
+      if (isRandomMac) randomMacCount++;
+      
+      // تحديث إحصائيات البائعين
+      vendorStats[vendor] = (vendorStats[vendor] || 0) + 1;
+      
+      realDevices.push(host);
+      realMacCount++;
+    }
+  }
+  
+  // ترتيب الأجهزة
+  realDevices.sort((a, b) => {
+    // الأجهزة المؤكدة أولاً
+    if (a.isConfirmed !== b.isConfirmed) return a.isConfirmed ? -1 : 1;
+    
+    // الأجهزة المفضلة ثانياً
+    if (a.isFavorite !== b.isFavorite) return a.isFavorite ? -1 : 1;
+    
+    // الأجهزة غير العشوائية قبل العشوائية
+    if (a.isRandomMac !== b.isRandomMac) return a.isRandomMac ? 1 : -1;
+    
+    // ثم حسب نوع التأكيد
+    const order = {
+      'arp-unique-mac': 0,
+      'tcp-connect': 1,
+      'arp-after-sweep': 2,
+      'icmp-reply': 3,
+      'favorite': 4,
+      'arp-proxy': 5
+    };
+    
+    const aConf = a.confirmation ? a.confirmation[0] : '';
+    const bConf = b.confirmation ? b.confirmation[0] : '';
+    return (order[aConf] || 99) - (order[bConf] || 99);
+  });
+  
+  // تحديث النتيجة
+  result.value.hosts = realDevices;
+  result.value.totalFound = realDevices.length;
+  result.value.realMacCount = realMacCount;
+  result.value.randomMacCount = randomMacCount;
+  result.value.vendorStats = vendorStats;
+  result.value.filtered = true;
+  
+  return result;
+}
+
+// تصدير الدالة الجديدة
+module.exports.filterRealMacDevices = filterRealMacDevices;
+
+// دالة مساعدة لعرض الأجهزة بتنسيق محسن
+function formatDeviceDisplay(devices, showDetails = true) {
+  if (!devices || !Array.isArray(devices)) return '';
+  
+  let output = '';
+  let counter = 1;
+  
+  for (const device of devices) {
+    const icon = device.isFavorite ? '⭐' : '📱';
+    const confirmed = device.isConfirmed ? '✅' : '⚠️';
+    const random = device.isRandomMac ? '🎲' : '';
+    
+    output += `${icon} ${counter}. ${device.ip.padEnd(15)} ${device.displayMac || device.mac || 'N/A'}\n`;
+    
+    if (showDetails) {
+      output += `   ├─ النوع: ${device.deviceType || 'Client Device'}\n`;
+      if (device.vendor && device.vendor !== 'Unknown') {
+        output += `   ├─ البائع: ${device.vendor}\n`;
+      }
+      if (device.isRandomMac) {
+        output += `   ├─ MAC عشوائي: نعم ${random}\n`;
+      }
+      if (device.confirmation && device.confirmation.length > 0) {
+        output += `   ├─ المصدر: ${device.confirmation.join(', ')}\n`;
+      }
+      output += `   └─ الحالة: ${confirmed} ${device.isConfirmed ? 'مؤكد' : 'غير مؤكد'}\n`;
+    }
+    
+    output += '\n';
+    counter++;
+  }
+  
+  return output;
+}
+
+module.exports.formatDeviceDisplay = formatDeviceDisplay;
