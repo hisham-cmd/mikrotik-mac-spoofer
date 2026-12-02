@@ -37,7 +37,8 @@
     "sessionWaitMaxSec": 35,
     "cardLoginMaxCards": 10,
     "bruteForceMaxTests": 50,
-    "keepMacOnFailure": true
+    "keepMacOnFailure": true,
+    "stopAfterMacSpoof": true
   },
   "rotation": {
     "enabled": true,

@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const logger = require('../utils/logger');
 const config = require('../../config/default.json');
+const adapterStore = require('./adapter-store');
 
 const SCAN_HISTORY_FILE = path.join(__dirname, '..', '..', 'data', 'scan-history.json');
 
@@ -48,6 +49,7 @@ const scanHistoryStore = {
 
     const val = scanResult.value;
     const now = new Date().toISOString();
+    const tag = adapterStore.getAdapterTag();
     const devices = (val.hosts || []).map(h => ({
       ip: h.ip,
       mac: h.mac || h.macAddress || '',
@@ -58,6 +60,8 @@ const scanHistoryStore = {
       isPotentialHotspotUser: !!h.isPotentialHotspotUser,
       status: h.status || 'alive',
       source: h.source || val.source || 'unknown',
+      adapter: tag.adapter || (h.adapter || ''),
+      adapterMac: tag.adapterMac || '',
       firstSeen: now,
       lastSeen: now,
     }));
@@ -69,6 +73,8 @@ const scanHistoryStore = {
       gateway: val.gateway || '',
       ourIp: val.ourIp || '',
       ourMac: val.ourMac || '',
+      adapter: tag.adapter || '',
+      adapterMac: tag.adapterMac || '',
       networkType: val.networkType || 'unknown',
       source: val.source || 'unknown',
       totalFound: val.totalFound || devices.length,
@@ -94,6 +100,8 @@ const scanHistoryStore = {
           existing.lastSeen = now;
           if (d.hostname && !existing.hostname) existing.hostname = d.hostname;
           if (d.vendor && existing.vendor === 'Unknown') existing.vendor = d.vendor;
+          if (d.adapter) existing.adapter = d.adapter;
+          if (d.adapterMac) existing.adapterMac = d.adapterMac;
         } else {
           macMap.set(key, { ...d, firstSeen: now, lastSeen: now, seenCount: 0 });
         }
@@ -126,20 +134,28 @@ const scanHistoryStore = {
   },
 
   getKnownDevices() {
-    return knownDevices.map(d => ({
-      mac: d.mac,
-      ip: d.ip,
-      hostname: d.hostname,
-      vendor: d.vendor,
-      deviceType: d.deviceType,
-      isGateway: d.isGateway,
-      firstSeen: d.firstSeen,
-      lastSeen: d.lastSeen,
-      lastHijack: d.lastHijack || null,
-      favorite: d.favorite || false,
-      seenCount: d.seenCount || 1,
-      lastIp: d.ip,
-    })).sort((a, b) => new Date(b.lastSeen) - new Date(a.lastSeen));
+    const lastuserMap = require('./credential-capture').getLastuserByMac();
+    return knownDevices.map(d => {
+      const lu = lastuserMap[(d.mac || '').toUpperCase()] || null;
+      return {
+        mac: d.mac,
+        ip: d.ip,
+        hostname: d.hostname,
+        vendor: d.vendor,
+        deviceType: d.deviceType,
+        isGateway: d.isGateway,
+        adapter: d.adapter || '',
+        adapterMac: d.adapterMac || '',
+        lastuser: lu ? lu.lastuser : null,
+        lastuserCount: lu ? lu.count : 0,
+        firstSeen: d.firstSeen,
+        lastSeen: d.lastSeen,
+        lastHijack: d.lastHijack || null,
+        favorite: d.favorite || false,
+        seenCount: d.seenCount || 1,
+        lastIp: d.ip,
+      };
+    }).sort((a, b) => new Date(b.lastSeen) - new Date(a.lastSeen));
   },
 
   getKnownDevicesCount() {
@@ -175,11 +191,12 @@ const scanHistoryStore = {
     save();
   },
 
-  getGroupedByNetwork(sortBy, sortDir) {
+  getGroupedByNetwork(sortBy, sortDir, adapterFilter) {
     const macCounts = new Map();
     const macLastIp = new Map();
     const macDetails = new Map();
     const networkGroups = new Map();
+    const lastuserMap = require('./credential-capture').getLastuserByMac();
 
     sortBy = sortBy || 'seenCount';
     sortDir = sortDir || 'desc';
@@ -188,6 +205,8 @@ const scanHistoryStore = {
     knownDevices.forEach(d => knownMap.set((d.mac || '').toUpperCase(), d));
 
     scanHistory.forEach(scan => {
+      // تصفية حسب كرت الشبكة المختار
+      if (adapterFilter && (scan.adapter || '') !== adapterFilter) return;
       const networkName = scan.ssid || scan.gateway || 'unknown';
       if (!networkGroups.has(networkName)) {
         networkGroups.set(networkName, {
@@ -195,6 +214,7 @@ const scanHistoryStore = {
           gateway: scan.gateway,
           ourIp: scan.ourIp,
           source: scan.source,
+          adapter: scan.adapter || '',
           timestamp: scan.timestamp,
           devices: new Map(),
         });
@@ -223,6 +243,7 @@ const scanHistoryStore = {
             mac: d.mac, ip: d.ip, hostname: d.hostname || '',
             deviceType: d.deviceType || '', isGateway: !!d.isGateway,
             isPotentialHotspotUser: !!d.isPotentialHotspotUser,
+            adapter: d.adapter || scan.adapter || '',
           });
         }
       });
@@ -236,6 +257,8 @@ const scanHistoryStore = {
       'favorite': a => a.favorite ? 1 : 0,
       'mac': a => a.mac || '',
       'ip': a => a.ip || '',
+      'lastuserCount': a => a.lastuserCount || 0,
+      'lastuser': a => a.lastuser || '',
     };
 
     const networks = [];
@@ -245,12 +268,16 @@ const scanHistoryStore = {
         const macKey = (d.mac || '').toUpperCase();
         const known = knownMap.get(macKey);
         const det = macDetails.get(key) || {};
+        const lu = lastuserMap[macKey] || null;
         deviceList.push({
           mac: d.mac, ip: macLastIp.get(key) || d.ip,
           hostname: d.hostname || det.hostname || '',
           deviceType: d.deviceType || det.deviceType || '',
           isGateway: d.isGateway, seenCount: macCounts.get(key) || 0,
           isPotentialHotspotUser: d.isPotentialHotspotUser || det.isPotentialHotspotUser || false,
+          adapter: (known && known.adapter) || d.adapter || group.adapter || '',
+          lastuser: lu ? lu.lastuser : null,
+          lastuserCount: lu ? lu.count : 0,
           firstSeen: known ? known.firstSeen : null,
           lastSeen: known ? known.lastSeen : null,
           lastHijack: known ? known.lastHijack : null,
@@ -267,6 +294,7 @@ const scanHistoryStore = {
 
       networks.push({
         ssid: group.ssid || '', gateway: group.gateway,
+        adapter: group.adapter || '',
         timestamp: group.timestamp, source: group.source,
         totalDevices: deviceList.length, devices: deviceList,
       });

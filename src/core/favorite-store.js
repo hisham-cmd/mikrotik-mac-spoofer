@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const logger = require('../utils/logger');
+const adapterStore = require('./adapter-store');
 
 const DATA_FILE = path.join(__dirname, '..', '..', 'data', 'favorites.json');
 
@@ -67,6 +68,7 @@ const favoriteStore = {
   toggle(mac, label = '') {
     const n = normalizeMac(mac);
     if (!n) return { isSuccess: false, value: null, error: 'Invalid MAC', statusCode: 400 };
+    const tag = adapterStore.getAdapterTag();
     const idx = findIdx(n);
     if (idx >= 0) {
       favorites.splice(idx, 1);
@@ -74,7 +76,7 @@ const favoriteStore = {
       logger.info(`Favorite removed: ${mac}`);
       return { isSuccess: true, value: { mac, favorited: false }, error: null, statusCode: 200 };
     }
-    favorites.push({ mac: n, label: label || n, addedAt: new Date().toISOString() });
+    favorites.push({ mac: n, label: label || n, adapter: tag.adapter || '', adapterMac: tag.adapterMac || '', addedAt: new Date().toISOString() });
     saveStore();
     logger.info(`Favorite added: ${n} (${label || 'no label'})`);
     return { isSuccess: true, value: { mac: n, favorited: true }, error: null, statusCode: 201 };
@@ -83,12 +85,16 @@ const favoriteStore = {
   add(mac, label = '', ip = '') {
     const n = normalizeMac(mac);
     if (!n) return { isSuccess: false, value: null, error: 'Invalid MAC', statusCode: 400 };
+    const tag = adapterStore.getAdapterTag();
     const idx = findIdx(n);
     if (idx >= 0) {
-      if (ip && favorites[idx].ip !== ip) { favorites[idx].ip = ip; saveStore(); }
+      let changed = false;
+      if (ip && favorites[idx].ip !== ip) { favorites[idx].ip = ip; changed = true; }
+      if (tag.adapter && favorites[idx].adapter !== tag.adapter) { favorites[idx].adapter = tag.adapter; changed = true; }
+      if (changed) saveStore();
       return { isSuccess: true, value: { mac: n, favorited: true }, error: null, statusCode: 200 };
     }
-    favorites.push({ mac: n, label: label || n, ip: ip || '', addedAt: new Date().toISOString() });
+    favorites.push({ mac: n, label: label || n, ip: ip || '', adapter: tag.adapter || '', adapterMac: tag.adapterMac || '', addedAt: new Date().toISOString() });
     saveStore();
     logger.info(`Favorite added: ${n} (${label || 'no label'})${ip ? ' @ ' + ip : ''}`);
     return { isSuccess: true, value: { mac: n, favorited: true, ip: ip || '' }, error: null, statusCode: 201 };

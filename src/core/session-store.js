@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const logger = require('../utils/logger');
+const adapterStore = require('./adapter-store');
 
 const DATA_FILE = path.join(__dirname, '..', '..', 'data', 'cards.json');
 const HISTORY_FILE = path.join(__dirname, '..', '..', 'data', 'history.json');
@@ -170,8 +171,11 @@ const sessionStore = {
   },
 
   addHistoryEntry(entry) {
+    const tag = adapterStore.getAdapterTag();
     history.unshift({
       ...entry,
+      adapter: entry.adapter || tag.adapter || '',
+      adapterMac: entry.adapterMac || tag.adapterMac || '',
       timestamp: entry.timestamp || new Date().toISOString(),
     });
     if (history.length > 1000) {

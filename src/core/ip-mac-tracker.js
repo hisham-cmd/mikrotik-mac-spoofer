@@ -1,6 +1,7 @@
 const path = require('path');
 const fs = require('fs');
 const logger = require('../utils/logger');
+const adapterStore = require('./adapter-store');
 
 const DATA_FILE = path.join(__dirname, '..', '..', 'data', 'ip-mac-pairs.json');
 
@@ -45,11 +46,14 @@ class IpMacTracker {
     
     const key = ip.trim();
     const existing = this.pairs.get(key);
+    const tag = adapterStore.getAdapterTag();
     
     this.pairs.set(key, {
       mac: mac.trim().toUpperCase(),
       deviceName: deviceName || existing?.deviceName || '',
       network: network || existing?.network || '',
+      adapter: tag.adapter || existing?.adapter || '',
+      adapterMac: tag.adapterMac || existing?.adapterMac || '',
       timestamp: new Date().toISOString(),
       hijacked: existing?.hijacked || false
     });
@@ -63,6 +67,7 @@ class IpMacTracker {
    */
   recordHijack(ip, targetMac, hijackedMac, network = '', result = {}) {
     if (!ip || !targetMac) return false;
+    const tag = adapterStore.getAdapterTag();
     
     // تحديث الزوج لتسجيل أنه تم انتحاله
     const pair = this.pairs.get(ip);
@@ -70,6 +75,7 @@ class IpMacTracker {
       pair.hijacked = true;
       pair.hijackedAt = new Date().toISOString();
       pair.hijackedBy = hijackedMac;
+      if (tag.adapter) pair.adapter = tag.adapter;
     } else {
       this.pairs.set(ip, {
         mac: targetMac,
@@ -77,6 +83,8 @@ class IpMacTracker {
         hijackedAt: new Date().toISOString(),
         hijackedBy: hijackedMac,
         network,
+        adapter: tag.adapter || '',
+        adapterMac: tag.adapterMac || '',
         timestamp: new Date().toISOString()
       });
     }
@@ -87,6 +95,8 @@ class IpMacTracker {
       targetMac,
       hijackedMac,
       network,
+      adapter: tag.adapter || '',
+      adapterMac: tag.adapterMac || '',
       timestamp: new Date().toISOString(),
       result
     });

@@ -25,6 +25,7 @@ const credentialCapture = require('./core/credential-capture');
 const favoriteStore = require('./core/favorite-store');
 const sessionDetector = require('./core/session-detector');
 const scanHistoryStore = require('./core/scan-history');
+const adapterStore = require('./core/adapter-store');
 const config = require('../config/default.json');
 
 // ===== الموديولات الجديدة لإدارة الهوية الكاملة =====
@@ -70,6 +71,44 @@ app.get('/api/wifi', async (req, res) => {
   } catch (err) {
     apiResponse(res, { isSuccess: false, value: null, error: err.message, statusCode: 500 });
   }
+});
+
+// قائمة كروت الشبكة اللاسلكية المتوفرة + الكرت المختار
+app.get('/api/wifi/adapters', async (req, res) => {
+  try {
+    const adapters = await adapterStore.listAdapters();
+    apiResponse(res, {
+      isSuccess: true,
+      value: { adapters, selected: adapterStore.getSelected() },
+      error: null,
+      statusCode: 200,
+    });
+  } catch (err) {
+    apiResponse(res, { isSuccess: false, value: null, error: err.message, statusCode: 500 });
+  }
+});
+
+// اختيار كرت الشبكة الفعّال (تُوسم به كل البيانات)
+app.post('/api/adapters/select', (req, res) => {
+  const { name, description, macAddress, permanentAddress, ipAddress, gateway, ssid, interfaceIndex } = req.body || {};
+  const result = adapterStore.setSelected({ name, description, macAddress, permanentAddress, ipAddress, gateway, ssid, interfaceIndex });
+  apiResponse(res, result);
+});
+
+app.get('/api/adapters/selected', (req, res) => {
+  apiResponse(res, { isSuccess: true, value: adapterStore.getSelected(), error: null, statusCode: 200 });
+});
+
+// ملخّص المحاولات السابقة لتغيير MAC على الكرت المختار
+app.get('/api/adapters/attempt', (req, res) => {
+  const mac = req.query.mac || '';
+  const adapterName = req.query.adapter || undefined;
+  apiResponse(res, { isSuccess: true, value: adapterStore.getPriorAttempt(mac, adapterName), error: null, statusCode: 200 });
+});
+
+app.delete('/api/adapters/attempts', (req, res) => {
+  adapterStore.clearAttempts();
+  apiResponse(res, { isSuccess: true, value: { cleared: true }, error: null, statusCode: 200 });
 });
 
 app.post('/api/wifi/spoof', async (req, res) => {
@@ -217,10 +256,10 @@ app.get('/api/scan-history', (req, res) => {
 });
 
 app.get('/api/scan-history/grouped', (req, res) => {
-  const { sortBy, sortDir } = req.query;
+  const { sortBy, sortDir, adapter } = req.query;
   apiResponse(res, {
     isSuccess: true,
-    value: scanHistoryStore.getGroupedByNetwork(sortBy, sortDir),
+    value: scanHistoryStore.getGroupedByNetwork(sortBy, sortDir, adapter || null),
     error: null,
     statusCode: 200,
   });

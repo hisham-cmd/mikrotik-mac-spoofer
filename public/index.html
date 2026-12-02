@@ -14,6 +14,17 @@
     header h1{font-size:1.4rem;font-weight:700;background:linear-gradient(135deg,#818cf8,#c084fc);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
     header .s{font-size:.8rem;color:rgba(255,255,255,0.45);-webkit-text-fill-color:rgba(255,255,255,0.45)}
     .ha{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+    .adapter-box{display:flex;align-items:center;gap:6px;background:rgba(99,102,241,0.1);border:1px solid rgba(99,102,241,0.25);border-radius:100px;padding:3px 12px}
+    .adapter-box .ico{font-size:.8rem}
+    .adapter-box select{background:transparent;border:none;color:#c7d2fe;font-family:'Cairo',sans-serif;font-size:.72rem;font-weight:600;outline:none;max-width:190px;cursor:pointer}
+    .adapter-box select option{background:#12122a;color:#e0e0e0}
+    .adapter-mac{font-size:.62rem;color:rgba(255,255,255,0.4);font-family:'Courier New',monospace;direction:ltr}
+    .md-lastuser{background:rgba(251,191,36,0.14);color:#fbbf24;font-size:.58rem;padding:1px 6px;border-radius:4px;border:1px solid rgba(251,191,36,0.25);white-space:nowrap}
+    .md-lastuser .cnt{opacity:.7;font-size:.55rem}
+    .hj-prior{padding:8px 12px;border-radius:10px;font-size:.72rem;margin-bottom:8px;line-height:1.5}
+    .hj-prior.fail{background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.3);color:#fca5a5}
+    .hj-prior.ok{background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.3);color:#86efac}
+    .hj-prior.unknown{background:rgba(148,163,184,0.12);border:1px solid rgba(148,163,184,0.3);color:#cbd5e1}
     .badge{padding:5px 14px;border-radius:100px;font-size:.7rem;font-weight:600;transition:all .3s}
     .badge.run{background:rgba(34,197,94,0.15);color:#22c55e;border:1px solid rgba(34,197,94,0.3)}
     .badge.stop{background:rgba(239,68,68,0.15);color:#ef4444;border:1px solid rgba(239,68,68,0.3)}
@@ -189,6 +200,11 @@
 <header>
   <div><h1>MAC Spoofer Pro</h1><div class="s">MikroTik 3D Net — إطار اختراق احترافي</div></div>
   <div class="ha">
+    <div class="adapter-box" title="كرت الشبكة المختار — تُوسم به كل البيانات">
+      <span class="ico">🖧</span>
+      <select id="selAdapter"><option value="">🌐 كل كروت الشبكة</option></select>
+      <span class="adapter-mac" id="adapterMacChip"></span>
+    </div>
     <span id="stBadge" class="badge idle">⏸ متوقف</span>
     <button class="btn btn-s btn-sm" id="btnRotStart">🔄 تناوب</button>
     <button class="btn btn-d btn-sm" id="btnRotStop">⏹ إيقاف</button>
@@ -405,11 +421,14 @@
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
       <input type="text" class="mac-filter" id="macFilterInput" placeholder="🔍 بحث ذكي...">
+      <input type="text" class="mac-filter" id="macLastuserFilter" placeholder="👤 تصفية بالمستخدم (lastuser)..." style="max-width:200px">
       <select id="macNetworkFilter" style="flex:1;min-width:120px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:4px 8px;color:rgba(255,255,255,0.7);font-size:.75rem">
         <option value="">🌐 كل الشبكات</option>
       </select>
       <select id="macSortBy" style="flex:0 0 auto;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:4px 8px;color:rgba(255,255,255,0.7);font-size:.75rem">
         <option value="seenCount">👁 الأكثر ظهوراً</option>
+        <option value="lastuserCount">👤 الأكثر اقتناصاً لـ lastuser</option>
+        <option value="lastuser">🔤 اسم المستخدم (lastuser)</option>
         <option value="lastSeen">🕐 آخر ظهور</option>
         <option value="lastHijack">🎯 آخر اختراق</option>
         <option value="firstSeen">📅 أول ظهور</option>
@@ -567,6 +586,7 @@
       </select>
     </div>
     <div id="hjTargetInfo" style="display:none;font-size:.7rem;color:rgba(255,255,255,0.45);margin-bottom:8px;padding:6px 10px;background:rgba(99,102,241,0.08);border-radius:8px"></div>
+    <div id="hjPriorAlert" class="hj-prior unknown" style="display:none"></div>
     <div class="fg" style="margin-bottom:8px">
       <label>الاستراتيجية <span id="hjRecBadge" class="badge idle" style="display:none"></span></label>
 <select id="hjStrategy">
@@ -955,11 +975,13 @@ async function analyzeHijackTarget(ip, mac) {
   const badgeEl = document.getElementById('hjRecBadge');
   const descEl = document.getElementById('hjStrategyDesc');
   const infoEl = document.getElementById('hjTargetInfo');
+  const priorEl = document.getElementById('hjPriorAlert');
   badgeEl.style.display = 'none';
   badgeEl.className = 'badge idle';
   badgeEl.textContent = '🔍 جاري التحليل...';
   badgeEl.style.display = 'inline-block';
   if (infoEl) infoEl.style.display = 'none';
+  if (priorEl) priorEl.style.display = 'none';
   try {
     const r = await API.post('/api/hijack/analyze', { targetIp: ip, targetMac: mac });
     if (r.isSuccess && r.value) {
@@ -970,6 +992,7 @@ async function analyzeHijackTarget(ip, mac) {
 
       if (infoEl) {
         const hints = [];
+        if (v.adapter) hints.push('🖧 ' + v.adapter);
         if (v.apiEnabled) hints.push('📡 API متاح');
         if (v.cardCount > 0) hints.push('💳 ' + v.cardCount + ' كرت');
         if (v.strategies) {
@@ -979,6 +1002,31 @@ async function analyzeHijackTarget(ip, mac) {
         }
         infoEl.innerHTML = hints.join(' &nbsp;|&nbsp; ');
         infoEl.style.display = hints.length ? 'block' : 'none';
+      }
+
+      // تنبيه المحاولة السابقة لتغيير العنوان إلى هذا الهدف على الكرت المختار
+      if (priorEl) {
+        const pa = v.priorAttempt || { known: false };
+        if (!pa.known) {
+          priorEl.className = 'hj-prior unknown';
+          priorEl.innerHTML = '❔ نتيجة محاولة سابقة لتغيير العنوان إلى هذا الهدف: <b>غير معروف</b>';
+          priorEl.style.display = 'block';
+        } else if (!pa.success) {
+          const when = pa.lastAt ? new Date(pa.lastAt).toLocaleString('ar-SA') : '';
+          priorEl.className = 'hj-prior fail';
+          priorEl.innerHTML = `⚠️ <b>فشل تغيير العنوان إلى هذا الهدف سابقاً</b> على الكرت «${pa.adapter || 'غير معروف'}»` +
+            (pa.failCount ? ` — مرات الفشل: <b>${pa.failCount}</b>` : '') +
+            (pa.error ? `<br>السبب: ${pa.error}` : '') +
+            (when ? `<br><span style="opacity:.7">آخر محاولة: ${when}</span>` : '');
+          priorEl.style.display = 'block';
+        } else {
+          const when = pa.lastAt ? new Date(pa.lastAt).toLocaleString('ar-SA') : '';
+          priorEl.className = 'hj-prior ok';
+          priorEl.innerHTML = `✅ نجح تغيير العنوان إلى هذا الهدف سابقاً على الكرت «${pa.adapter || 'غير معروف'}»` +
+            (pa.successCount ? ` — مرات النجاح: <b>${pa.successCount}</b>` : '') +
+            (when ? `<br><span style="opacity:.7">آخر نجاح: ${when}</span>` : '');
+          priorEl.style.display = 'block';
+        }
       }
 
       const confMap = {
@@ -1283,6 +1331,7 @@ async function loadHijackState(){
           'save_original_mac':['💾','حفظ MAC الأصلي'],
           'disconnect_target':['🔌','فصل الهدف'],
           'spoof_mac':['🔄','تغيير MAC'],
+          'mac-spoofed':['🛑','توقف بعد انتحال MAC'],
           'wait_for_connection':['📶','الاتصال بالشبكة'],
           'verify_session':['🔍','التحقق من الجلسة'],
           'login_with_cards':['💳','تسجيل الكروت'],
@@ -1869,12 +1918,15 @@ async function loadMacDevices(){
   try{
     const sortBy=document.getElementById('macSortBy').value;
     const sortDir=document.getElementById('macSortDir').value;
-    const r=await API.get('/api/scan-history/grouped?sortBy='+sortBy+'&sortDir='+sortDir);
+    const adFilter=window._adapterFilter||'';
+    const r=await API.get('/api/scan-history/grouped?sortBy='+sortBy+'&sortDir='+sortDir+(adFilter?'&adapter='+encodeURIComponent(adFilter):''));
     if(!r.isSuccess)return;
     const networks=r.value||[];
     const container=document.getElementById('macDevicesContainer');
     const filter=document.getElementById('macFilterInput');
     const filterVal=filter.value.trim().toLowerCase();
+    const luFilterEl=document.getElementById('macLastuserFilter');
+    const luFilterVal=luFilterEl?luFilterEl.value.trim().toLowerCase():'';
     const netFilter=document.getElementById('macNetworkFilter');
 
     let totalDevices=0;
@@ -1920,9 +1972,11 @@ async function loadMacDevices(){
           (d.mac||'').toLowerCase().includes(filterVal)||
           (d.ip||'').toLowerCase().includes(filterVal)||
           (d.hostname||'').toLowerCase().includes(filterVal)||
-          (d.deviceType||'').toLowerCase().includes(filterVal)
+          (d.deviceType||'').toLowerCase().includes(filterVal)||
+          (d.lastuser||'').toLowerCase().includes(filterVal)
         )
       }
+      if(luFilterVal)filtered=filtered.filter(d=>(d.lastuser||'').toLowerCase().includes(luFilterVal));
       if(hotspotOnly)filtered=filtered.filter(d=>d.isPotentialHotspotUser);
       if(!filtered.length)return '';
       const devsHtml=filtered.map(d=>{
@@ -1933,6 +1987,7 @@ async function loadMacDevices(){
         const isFav=d.favorite;
         const lastSeenStr=d.lastSeen?fmtDate(d.lastSeen):'';
         const lastHijackStr=d.lastHijack?fmtDate(d.lastHijack):'';
+        const lastuserStr=d.lastuser?`<span class="md-lastuser" title="آخر مستخدم مقتنص من هذا العنوان — عدد مرات الاقتناص: ${d.lastuserCount||1}">👤 ${d.lastuser}${(d.lastuserCount||1)>1?` <span class="cnt">×${d.lastuserCount}</span>`:''}</span>`:'';
         const escapedMac=(d.mac||'').replace(/'/g,"\\'");
         return `<div class="mac-device-row">
           <div class="md-info">
@@ -1940,6 +1995,7 @@ async function loadMacDevices(){
             <span class="md-mac">${macDisplay}</span>
             <span class="md-ip">${d.ip}</span>
             ${hostDisplay}
+            ${lastuserStr}
             <span class="md-type" style="color:${vc}">${d.deviceType||'-'}</span>
             ${d.isPotentialHotspotUser?'<span style="background:rgba(34,197,94,0.15);color:#22c55e;font-size:.55rem;padding:1px 5px;border-radius:3px;border:1px solid rgba(34,197,94,0.2)">🔥 جلسة</span>':''}
             ${d.isGateway?'<span style="color:#f59e0b;font-size:.65rem">🚪 بوابة</span>':''}
@@ -1986,7 +2042,55 @@ async function toggleFav(mac,el){
   }catch(e){}
 }
 
+let _adaptersList=[];
+
+async function loadAdapters(){
+  try{
+    const r=await API.get('/api/wifi/adapters');
+    if(!r.isSuccess)return;
+    _adaptersList=r.value.adapters||[];
+    const selected=r.value.selected;
+    const sel=document.getElementById('selAdapter');
+    const chip=document.getElementById('adapterMacChip');
+    if(!sel)return;
+    let html='<option value="">🌐 كل كروت الشبكة</option>';
+    html+=_adaptersList.map(a=>`<option value="${a.name}">${a.name}${a.status?' — '+a.status:''}</option>`).join('');
+    if(selected&&selected.name&&!_adaptersList.some(a=>a.name===selected.name)){
+      html+=`<option value="${selected.name}">${selected.name}</option>`
+    }
+    sel.innerHTML=html;
+    if(selected&&selected.name){
+      sel.value=selected.name;
+      window._adapterFilter=selected.name;
+      chip.textContent=selected.permanentAddress||selected.macAddress||'';
+    }else{
+      sel.value='';
+      window._adapterFilter='';
+      chip.textContent='';
+    }
+  }catch(e){}
+}
+
+document.getElementById('selAdapter').addEventListener('change',async function(){
+  const name=this.value;
+  const chip=document.getElementById('adapterMacChip');
+  const a=_adaptersList.find(x=>x.name===name);
+  if(!name){
+    window._adapterFilter='';
+    chip.textContent='';
+    try{await API.post('/api/adapters/select',{name:''})}catch(e){}
+    toast('🌐 عرض كل كروت الشبكة','i');
+  }else{
+    window._adapterFilter=name;
+    chip.textContent=(a&&(a.permanentAddress||a.macAddress))||'';
+    try{await API.post('/api/adapters/select',a||{name})}catch(e){}
+    toast('🖧 الكرت المختار: '+name,'s');
+  }
+  loadMacDevices();
+});
+
 document.getElementById('macFilterInput').addEventListener('input',loadMacDevices);
+document.getElementById('macLastuserFilter').addEventListener('input',loadMacDevices);
 document.getElementById('macNetworkFilter').addEventListener('change',loadMacDevices);
 document.getElementById('macSortBy').addEventListener('change',loadMacDevices);
 document.getElementById('macSortDir').addEventListener('change',loadMacDevices);
@@ -2010,7 +2114,7 @@ document.getElementById('btnShowHackableOnly').addEventListener('click', functio
   }
 });
 
-loadStatus();loadCards();loadLog();loadHijackState();loadBrute();loadScanHistory();updateCurrentMac();loadHsConfig();loadMacDevices();
+loadStatus();loadCards();loadLog();loadHijackState();loadBrute();loadScanHistory();updateCurrentMac();loadHsConfig();loadAdapters().then(loadMacDevices);
 setInterval(loadStatus,5000);setInterval(loadCards,15000);setInterval(loadLog,10000);setInterval(loadHijackState,3000);setInterval(loadBrute,2000);setInterval(loadScanHistory,15000);setInterval(loadMacDevices,15000)
 </script>
 </body>
