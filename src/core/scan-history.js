@@ -41,6 +41,10 @@ function save() {
   }
 }
 
+function macKey(mac) {
+  return String(mac || '').toUpperCase().replace(/[^0-9A-F]/g, '');
+}
+
 load();
 
 const scanHistoryStore = {
@@ -135,8 +139,10 @@ const scanHistoryStore = {
 
   getKnownDevices() {
     const lastuserMap = require('./credential-capture').getLastuserByMac();
+    const luLookup = new Map();
+    Object.keys(lastuserMap).forEach(m => luLookup.set(macKey(m), lastuserMap[m]));
     return knownDevices.map(d => {
-      const lu = lastuserMap[(d.mac || '').toUpperCase()] || null;
+      const lu = luLookup.get(macKey(d.mac)) || null;
       return {
         mac: d.mac,
         ip: d.ip,
@@ -148,6 +154,8 @@ const scanHistoryStore = {
         adapterMac: d.adapterMac || '',
         lastuser: lu ? lu.lastuser : null,
         lastuserCount: lu ? lu.count : 0,
+        lastuserUsers: lu ? lu.users : [],
+        lastuserAt: lu ? lu.lastAt : null,
         firstSeen: d.firstSeen,
         lastSeen: d.lastSeen,
         lastHijack: d.lastHijack || null,
@@ -202,7 +210,11 @@ const scanHistoryStore = {
     sortDir = sortDir || 'desc';
     const sortDirMul = sortDir === 'asc' ? 1 : -1;
     const knownMap = new Map();
-    knownDevices.forEach(d => knownMap.set((d.mac || '').toUpperCase(), d));
+    knownDevices.forEach(d => knownMap.set(macKey(d.mac), d));
+
+    const luLookup = new Map();
+    Object.keys(lastuserMap).forEach(m => luLookup.set(macKey(m), lastuserMap[m]));
+    const luOf = (mac) => { const k = macKey(mac); return k ? (luLookup.get(k) || null) : null; };
 
     scanHistory.forEach(scan => {
       // تصفية حسب كرت الشبكة المختار
@@ -265,10 +277,10 @@ const scanHistoryStore = {
     networkGroups.forEach((group) => {
       const deviceList = [];
       group.devices.forEach((d, key) => {
-        const macKey = (d.mac || '').toUpperCase();
-        const known = knownMap.get(macKey);
+        const macK = macKey(d.mac);
+        const known = knownMap.get(macK);
         const det = macDetails.get(key) || {};
-        const lu = lastuserMap[macKey] || null;
+        const lu = luOf(d.mac);
         deviceList.push({
           mac: d.mac, ip: macLastIp.get(key) || d.ip,
           hostname: d.hostname || det.hostname || '',
@@ -278,6 +290,8 @@ const scanHistoryStore = {
           adapter: (known && known.adapter) || d.adapter || group.adapter || '',
           lastuser: lu ? lu.lastuser : null,
           lastuserCount: lu ? lu.count : 0,
+          lastuserUsers: lu ? lu.users : [],
+          lastuserAt: lu ? lu.lastAt : null,
           firstSeen: known ? known.firstSeen : null,
           lastSeen: known ? known.lastSeen : null,
           lastHijack: known ? known.lastHijack : null,
@@ -297,10 +311,24 @@ const scanHistoryStore = {
         adapter: group.adapter || '',
         timestamp: group.timestamp, source: group.source,
         totalDevices: deviceList.length, devices: deviceList,
+        _sortValue: deviceList.length ? getSortVal(deviceList[0]) : null,
+        _hasLastuser: deviceList.some(d => d.lastuser),
       });
     });
 
-    networks.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+    // ترتيب الشبكات حسب أفضل عنصر داخل كل شبكة (وليس حسب التاريخ فقط)
+    // حتى تظهر الشبكة التي تضم أكثر عمليات اقتناص lastuser في الأعلى.
+    networks.sort((a, b) => {
+      const va = a._sortValue, vb = b._sortValue;
+      if (va != null && vb != null && va !== vb) {
+        if (typeof va === 'string') return sortDirMul * va.localeCompare(vb);
+        return sortDirMul * (va - vb);
+      }
+      if (va == null && vb != null) return 1;
+      if (va != null && vb == null) return -1;
+      return new Date(b.timestamp) - new Date(a.timestamp);
+    });
+    networks.forEach(n => { delete n._sortValue; });
     return networks;
   },
 };
