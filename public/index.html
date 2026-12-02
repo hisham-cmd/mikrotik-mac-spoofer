@@ -21,6 +21,7 @@
     .adapter-mac{font-size:.62rem;color:rgba(255,255,255,0.4);font-family:'Courier New',monospace;direction:ltr}
     .md-lastuser{background:rgba(251,191,36,0.14);color:#fbbf24;font-size:.58rem;padding:1px 6px;border-radius:4px;border:1px solid rgba(251,191,36,0.25);white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
     .md-lastuser .cnt{background:rgba(251,191,36,0.22);border-radius:3px;padding:0 4px;font-size:.56rem;font-weight:700;opacity:.95}
+    .md-lu-users{background:rgba(167,139,250,0.15);color:#a78bfa;font-size:.58rem;padding:1px 6px;border-radius:4px;border:1px solid rgba(167,139,250,0.28);white-space:nowrap;display:inline-flex;align-items:center;gap:3px;font-weight:600}
     .hj-prior{padding:8px 12px;border-radius:10px;font-size:.72rem;margin-bottom:8px;line-height:1.5}
     .hj-prior.fail{background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.3);color:#fca5a5}
     .hj-prior.ok{background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.3);color:#86efac}
@@ -108,8 +109,8 @@
     .mac-network-header .mn-meta{font-size:.72rem;color:rgba(255,255,255,0.45);display:flex;align-items:center;gap:10px}
     .mac-network-header .mn-arrow{transition:transform .3s;font-size:.7rem;color:rgba(255,255,255,0.3)}
     .mac-network-header.collapsed .mn-arrow{transform:rotate(-90deg)}
-    .mac-network-body{transition:max-height .4s;overflow:hidden;max-height:2000px}
-    .mac-network-body.hidden{max-height:0}
+    .mac-network-body{overflow:hidden}
+    .mac-network-body.hidden{display:none}
     .mac-count-badge{background:rgba(99,102,241,0.15);color:#818cf8;padding:2px 10px;border-radius:100px;font-size:.7rem;font-weight:600}
     .mac-device-row{display:flex;justify-content:space-between;align-items:center;padding:8px 16px 8px 20px;border-top:1px solid rgba(255,255,255,0.03);gap:8px;flex-wrap:wrap;font-size:.78rem}
     .mac-device-row:hover{background:rgba(255,255,255,0.02)}
@@ -192,6 +193,22 @@
     .hpm-complete-fail .hpm-big-icon{font-size:3rem;margin-bottom:6px}
     .hpm-complete-fail .hpm-big-text{font-size:1rem;font-weight:700;color:#ef4444}
     .hpm-complete-fail .hpm-big-sub{font-size:.75rem;color:rgba(255,255,255,0.4)}
+    :root{--bg:#08081a;--panel:#0f1024;--card:rgba(255,255,255,0.04);--border:rgba(255,255,255,0.07);--accent:#818cf8;--accent2:#a78bfa;--text:#e6e6f0;--muted:rgba(255,255,255,0.5);--ok:#22c55e;--warn:#fb923c;--err:#ef4444}
+    .layout{display:grid;grid-template-columns:250px 1fr;gap:20px;margin-top:4px;align-items:start}
+    .sidebar{position:sticky;top:20px;align-self:start;background:rgba(255,255,255,0.03);backdrop-filter:blur(20px);border:1px solid var(--border);border-radius:1.2rem;padding:14px;display:flex;flex-direction:column;gap:4px;max-height:calc(100vh - 40px);overflow-y:auto}
+    .sb-group{font-size:.62rem;color:var(--muted);text-transform:uppercase;letter-spacing:.12em;margin:12px 4px 4px;font-weight:700}
+    .sb-group:first-child{margin-top:0}
+    .sidebar .tab{padding:9px 14px;border-radius:10px;font-size:.82rem;cursor:pointer;background:transparent;color:rgba(255,255,255,0.62);transition:all .25s;border:1px solid transparent;display:flex;align-items:center;gap:8px;white-space:nowrap;font-family:'Cairo',sans-serif}
+    .sidebar .tab.on{background:rgba(99,102,241,0.18);color:#a5b4fc;border-color:rgba(99,102,241,0.35);box-shadow:inset 0 0 0 1px rgba(99,102,241,0.15)}
+    .sidebar .tab:hover{background:rgba(255,255,255,0.06);color:#e0e0e0}
+    .content{min-width:0}
+    .panel-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:14px;padding:16px 20px;background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:1rem;backdrop-filter:blur(20px)}
+    .panel-head .ph-title{font-size:1.05rem;font-weight:700;margin:0;display:flex;align-items:center;gap:8px}
+    .panel-head .ph-desc{font-size:.78rem;color:var(--muted);margin-top:4px;line-height:1.6;max-width:720px}
+    .panel-link{font-size:.72rem;color:var(--accent);text-decoration:none;padding:7px 14px;border-radius:100px;border:1px solid rgba(99,102,241,0.35);white-space:nowrap;transition:all .2s;background:rgba(99,102,241,0.08);align-self:center}
+    .panel-link:hover{background:rgba(99,102,241,0.22);transform:translateY(-1px)}
+    @media(max-width:900px){.layout{grid-template-columns:1fr}.sidebar{position:static;flex-direction:row;flex-wrap:wrap;max-height:none}.content{width:100%}}
+    @media(max-width:600px){.panel-head{flex-direction:column}.panel-link{align-self:flex-start}}
   </style>
 </head>
 <body>
@@ -235,17 +252,23 @@
   </div>
 </div>
 
-<div class="tabs" id="mainTabs">
-  <div class="tab on" data-tab="scan">🔍 استكشاف</div>
-  <div class="tab" data-tab="hijack">🎯 اختراق</div>
-  <div class="tab" data-tab="brute">⚡ تخمين</div>
-  <div class="tab" data-tab="cards">💳 الكروت</div>
-  <div class="tab" data-tab="log">📜 السجل</div>
-  <div class="tab" data-tab="test">🧪 اختبار</div>
-  <div class="tab" data-tab="macdevices">📡 MAC Devices</div>
-  <div class="tab" data-tab="capture">👤 مستحوذ</div>
-  <div class="tab" data-tab="settings">⚙️ الإعدادات</div>
-</div>
+<div class="layout">
+  <aside class="sidebar" id="mainTabs">
+    <div class="sb-group">الأساسية</div>
+    <div class="tab on" data-tab="scan">🔍 استكشاف</div>
+    <div class="tab" data-tab="hijack">🎯 اختراق</div>
+    <div class="tab" data-tab="capture">👤 مستحوذ</div>
+    <div class="sb-group">التحليل</div>
+    <div class="tab" data-tab="macdevices">📡 MAC Devices</div>
+    <div class="tab" data-tab="brute">⚡ تخمين</div>
+    <div class="sb-group">الأدوات</div>
+    <div class="tab" data-tab="cards">💳 الكروت</div>
+    <div class="tab" data-tab="test">🧪 اختبار</div>
+    <div class="tab" data-tab="log">📜 السجل</div>
+    <div class="sb-group">النظام</div>
+    <div class="tab" data-tab="settings">⚙️ الإعدادات</div>
+  </aside>
+  <main class="content">
 
 <div class="panel on" id="panel-scan">
   <div class="card">
@@ -554,6 +577,9 @@
   </div>
 </div>
 
+  </main>
+</div>
+
 </div>
 
 <div class="modal-o" id="cardModal">
@@ -731,7 +757,43 @@ function fmt(b){if(b===null||b===undefined)return'N/A';if(b===-1)return'∞';if(
 
 function dot(s){const c={ready:'#22c55e',active:'#3b82f6',exhausted:'#ef4444',failed:'#f59e0b'};return`<span class="dot" style="background:${c[s]||'#666'}"></span>${s}`}
 
-document.querySelectorAll('.tab').forEach(t=>{t.addEventListener('click',()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));t.classList.add('on');document.querySelectorAll('.panel').forEach(p=>p.classList.remove('on'));document.getElementById('panel-'+t.dataset.tab).classList.add('on')})});
+const PANEL_INFO={
+  scan:{title:'🔍 استكشاف الشبكة',desc:'مسح الشبكة (ARP / عميق / يقيني) للكشف عن الأجهزة النشطة، عرض MAC/IP/SSID، وبدء اختراق هدف. كل جهاز يُعرض مع type وأزرار اختراق/فصل.',link:'#scan'},
+  hijack:{title:'🎯 اختراق الهدف',desc:'انتحال MAC الهدف وخطف جلسة الهوتسبوت. يدعم أوضاع سريعة/كاملة واستراتيجيات متعددة (اقتناص الجلسة، ذكي، كروت، انتظار، API، تخمين).',link:'#hijack'},
+  capture:{title:'👤 مستحوذ (lastuser)',desc:'عرض أسماء lastuser المخترقة، فحص lastuser، مسح، تحديث، وإحصائيات (إجمالي/فريد/آخر ساعة).',link:'#capture'},
+  macdevices:{title:'📡 MAC Devices',desc:'جميع أجهزة MAC عبر الشبكات: فلترة بالشبكة/المستخدم، فرز، شارات lastuser (👤 ×N و 🆔 N)، طي شبكات، بحث ذكي.',link:'#macdevices'},
+  brute:{title:'⚡ تخمين الكروت',desc:'تخمين أرقام كروت الهوتسبوت (prefix + نطاق) بسرعة، مع تقدم وعدد مكتشف.',link:'#brute'},
+  cards:{title:'💳 الكروت',desc:'إدارة الكروت المخزنة: إضافة/حذف، حالة، استخدام.',link:'#cards'},
+  test:{title:'🧪 اختبار تسجيل الدخول',desc:'اختبار يدوي لتسجيل الدخول بالكروت (رقم، سرعة، رابط مخصص) وعرض الرد/الرؤوس.',link:'#test'},
+  log:{title:'📜 سجل النشاطات',desc:'آخر 20 عملية (تسجيل دخول، تناوب، اختراق، تخمين).',link:'#log'},
+  settings:{title:'⚙️ الإعدادات',desc:'إعدادات الهوتسبوت وراوتر MikroTik (URL، endpoints، حقول، IP/port/مستخدم/كلمة مرور).',link:'#settings'}
+};
+function switchTab(name){
+  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
+  const t=document.querySelector('.tab[data-tab="'+name+'"]');
+  if(t)t.classList.add('on');
+  document.querySelectorAll('.panel').forEach(p=>p.classList.remove('on'));
+  const panel=document.getElementById('panel-'+name);
+  if(panel)panel.classList.add('on');
+  if(location.hash!=='#'+name)history.replaceState(null,'','#'+name);
+  // ensure panel head
+  if(panel&&!panel.querySelector('.panel-head')){
+    const info=PANEL_INFO[name]||{title:name,desc:'',link:'#'+name};
+    const head=document.createElement('div');head.className='panel-head';
+    head.innerHTML='<div><h2 class="ph-title">'+info.title+'</h2><div class="ph-desc">'+info.desc+'</div></div><a class="panel-link" href="'+info.link+'">رابط ↗</a>';
+    panel.insertBefore(head,panel.firstChild);
+  }
+}
+function initTabs(){
+  document.querySelectorAll('.tab').forEach(t=>{t.addEventListener('click',()=>switchTab(t.dataset.tab))});
+  let start='scan';
+  const h=location.hash.replace('#','');
+  if(h&&document.getElementById('panel-'+h))start=h;
+  switchTab(start);
+  // inject heads for all panels lazily handled on switch; also inject current
+  window.addEventListener('hashchange',()=>{const n=location.hash.replace('#','');if(n&&document.getElementById('panel-'+n))switchTab(n)});
+}
+initTabs();
 
 async function loadStatus(){
   try{
@@ -1894,7 +1956,13 @@ function formatBytes(b){
 function toggleNetwork(header){
   const body=header.nextElementSibling;
   header.classList.toggle('collapsed');
-  body.classList.toggle('hidden')
+  body.classList.toggle('hidden');
+  const netEl=header.closest('.mac-network');
+  const key=netEl&&netEl.dataset.net;
+  if(key){
+    if(header.classList.contains('collapsed'))_macView.collapsed.add(key);
+    else _macView.collapsed.delete(key)
+  }
 }
 
 function toggleDropdown(btn){
@@ -1917,6 +1985,10 @@ function hijackQuick(ip,mac,mode){
   document.getElementById('hjMode').value=mode
 }
 
+// حالة عرض MAC Devices: تبقى خيارات الفلترة والطي كما هي أثناء التحديث التلقائي
+const _macView={netKeys:[],collapsed:new Set(),resetFilters:false};
+function escHtml(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+
 async function loadMacDevices(){
   try{
     const sortBy=document.getElementById('macSortBy').value;
@@ -1938,7 +2010,9 @@ async function loadMacDevices(){
     const lastuserMacs=new Map();
 
     const netFilterVal=netFilter.value;
-    const netOptions=[];
+    const netKeys=networks.map(n=>n.ssid||n.gateway||'unknown');
+    if(_macView.resetFilters){_macView.netKeys.length=0;_macView.resetFilters=false}
+    netKeys.forEach(k=>{if(!_macView.netKeys.includes(k))_macView.netKeys.push(k)});
     networks.forEach(n=>{
       totalDevices+=n.devices.length;
       n.devices.forEach(d=>{
@@ -1946,8 +2020,6 @@ async function loadMacDevices(){
         if(d.isPotentialHotspotUser)hotspotTotal++;
         if(d.lastuser&&d.mac&&d.mac!=='N/A')lastuserMacs.set(d.mac.toUpperCase(),d.lastuserCount||0);
       });
-      const name=n.ssid||n.gateway||'unknown';
-      netOptions.push(name);
     });
 
     document.getElementById('macTotalNetworks').textContent=networks.length;
@@ -1959,7 +2031,11 @@ async function loadMacDevices(){
     const hotNumEl=document.getElementById('macHotspotCountNum');
     if(hotspotTotal>0){hotCountEl.style.display='inline';hotNumEl.textContent=hotspotTotal}else{hotCountEl.style.display='none'}
 
-    netFilter.innerHTML='<option value="">🌐 كل الشبكات</option>'+netOptions.map((n,i)=>`<option value="${i}"${n===netFilterVal?' selected':''}>${n}</option>`).join('');
+    const netOptionsHtml='<option value="">🌐 كل الشبكات</option>'+_macView.netKeys.map(k=>`<option value="${escHtml(k)}">${escHtml(k)}</option>`).join('');
+    if(netFilter.innerHTML!==netOptionsHtml&&document.activeElement!==netFilter){
+      netFilter.innerHTML=netOptionsHtml;
+      netFilter.value=_macView.netKeys.includes(netFilterVal)?netFilterVal:''
+    }
 
     if(!networks.length){
       container.innerHTML='<div style="text-align:center;padding:30px;color:rgba(255,255,255,0.25);font-size:.8rem">📡 قم بمسح الشبكة أولاً لرؤية الأجهزة</div>';
@@ -1971,8 +2047,10 @@ async function loadMacDevices(){
     const devColors={'MikroTik':'#f59e0b','Windows Device':'#3b82f6','Linux/Mac Device':'#22c55e','Web Server':'#a78bfa','Client Device':'rgba(255,255,255,0.5)','Unknown':'rgba(255,255,255,0.35)','Named Device':'#a78bfa'};
     let matchedTotal=0;
 
-    container.innerHTML=networks.map((n,nIdx)=>{
-      if(netFilterVal!==''&&netFilterVal!==nIdx.toString())return '';
+    const scrollBefore=window.scrollY;
+    container.innerHTML=networks.map(n=>{
+      const netKey=n.ssid||n.gateway||'unknown';
+      if(netFilterVal!==''&&netFilterVal!==netKey)return '';
       let filtered=n.devices;
       const hotspotOnly=document.getElementById('macHotspotFilter')?.classList.contains('active');
       if(filterVal){
@@ -2001,9 +2079,10 @@ async function loadMacDevices(){
         const isFav=d.favorite;
         const lastSeenStr=d.lastSeen?fmtDate(d.lastSeen):'';
         const lastHijackStr=d.lastHijack?fmtDate(d.lastHijack):'';
-        const luUsers=Array.isArray(d.lastuserUsers)?d.lastuserUsers:[];
+        const luUsers=Array.isArray(d.lastuserUsers)?d.lastuserUsers.filter(Boolean):[];
         const luCount=d.lastuserCount||0;
-        const lastuserStr=d.lastuser?`<span class="md-lastuser" title="آخر مستخدم مقتنص من هذا العنوان — ${luCount} عملية جلب ناجحة${luUsers.length>1?' — '+luUsers.length+' أسماء: '+luUsers.join(' ، '):''}">👤 ${d.lastuser}<span class="cnt" title="عدد مرات جلب lastuser بنجاح من هذا MAC">×${luCount}</span></span>`:'';
+        const luDistinct=luUsers.length||(d.lastuser?1:0);
+        const lastuserStr=d.lastuser?`<span class="md-lastuser" title="آخر مستخدم مقتنص من هذا العنوان — ${luCount} عملية جلب ناجحة${luDistinct>1?' — '+luDistinct+' اسم مختلف: '+luUsers.join(' ، '):''}">👤 ${d.lastuser}<span class="cnt" title="عدد مرات جلب lastuser بنجاح من هذا MAC">×${luCount}</span></span><span class="md-lu-users" title="عدد أسماء lastuser المختلفة التي جُلبت بنجاح لنفس MAC${luUsers.length?' — '+luUsers.join(' ، '):''}">🆔 ${luDistinct}</span>`:'';
         const escapedMac=(d.mac||'').replace(/'/g,"\\'");
         return `<div class="mac-device-row">
           <div class="md-info">
@@ -2031,8 +2110,9 @@ async function loadMacDevices(){
         </div>`
       }).join('');
       if(!devsHtml)return '';
-      return `<div class="mac-network">
-        <div class="mac-network-header" onclick="toggleNetwork(this)">
+      const isCollapsed=_macView.collapsed.has(netKey);
+      return `<div class="mac-network" data-net="${escHtml(netKey)}">
+        <div class="mac-network-header${isCollapsed?' collapsed':''}" onclick="toggleNetwork(this)">
           <div class="mn-title">🌐 <span style="color:#a78bfa">${n.ssid||n.gateway}</span><span class="mac-count-badge">${filtered.length}</span></div>
           <div class="mn-meta">
             ${n.ssid?`<span style="direction:ltr;font-size:.7rem;color:rgba(255,255,255,0.3)">${n.gateway}</span>`:''}
@@ -2040,11 +2120,12 @@ async function loadMacDevices(){
             <span class="mn-arrow">▼</span>
           </div>
         </div>
-        <div class="mac-network-body">
+        <div class="mac-network-body${isCollapsed?' hidden':''}">
           ${devsHtml}
         </div>
       </div>`
     }).join('');
+    if(window.scrollY!==scrollBefore&&document.getElementById('panel-macdevices').classList.contains('on'))window.scrollTo(0,scrollBefore);
 
     const matchedEl=document.getElementById('macMatchedDevices');
     if(matchedEl)matchedEl.textContent=matchedTotal;
@@ -2112,7 +2193,7 @@ document.getElementById('macLastuserFilter').addEventListener('input',loadMacDev
 document.getElementById('macNetworkFilter').addEventListener('change',loadMacDevices);
 document.getElementById('macSortBy').addEventListener('change',loadMacDevices);
 document.getElementById('macSortDir').addEventListener('change',loadMacDevices);
-document.getElementById('btnRefreshMacDevices').addEventListener('click',loadMacDevices);
+document.getElementById('btnRefreshMacDevices').addEventListener('click',()=>{_macView.resetFilters=true;loadMacDevices()});
 document.getElementById('macHotspotFilter').addEventListener('click',function(){
   this.classList.toggle('active');
   this.textContent=this.classList.contains('active')?'🔥 الجلسات فقط ON':'🔥 إظهار الجلسات فقط';
@@ -2133,7 +2214,7 @@ document.getElementById('btnShowHackableOnly').addEventListener('click', functio
 });
 
 loadStatus();loadCards();loadLog();loadHijackState();loadBrute();loadScanHistory();updateCurrentMac();loadHsConfig();loadAdapters().then(loadMacDevices);
-setInterval(loadStatus,5000);setInterval(loadCards,15000);setInterval(loadLog,10000);setInterval(loadHijackState,3000);setInterval(loadBrute,2000);setInterval(loadScanHistory,15000);setInterval(loadMacDevices,15000)
+setInterval(loadStatus,5000);setInterval(loadCards,15000);setInterval(loadLog,10000);setInterval(loadHijackState,3000);setInterval(loadBrute,2000);setInterval(loadScanHistory,15000);setInterval(()=>{const p=document.getElementById('panel-macdevices');if(!p||!p.classList.contains('on'))return;const ae=document.activeElement;if(ae&&p.contains(ae)&&/^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName))return;loadMacDevices()},15000)
 </script>
 </body>
 </html>
