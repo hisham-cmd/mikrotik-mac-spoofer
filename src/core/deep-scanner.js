@@ -3,6 +3,7 @@ const net = require('net');
 const path = require('path');
 const logger = require('../utils/logger');
 const MikrotikApi = require('./mikrotik-api');
+const snmpClient = require('./snmp-client');
 const wifiManager = require('./wifi-manager');
 const config = require('../../config/default.json');
 
@@ -10,6 +11,7 @@ const SCAN_SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'scan-deep.ps1')
 const FALLBACK_SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'scan-fallback.ps1');
 const POWER_SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'scan-power.ps1');
 const PING_BATCH_SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'ping-batch.ps1');
+const CONTEXT_SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'scan-context.ps1');
 
 const mikrotikApi = new MikrotikApi(config.router || {});
 const fs = require('fs');
@@ -24,7 +26,7 @@ async function pingIpsBatch(ips, timeoutMs = 200) {
   try {
     fs.writeFileSync(tmpFile, uniq.join('\n'), 'utf-8');
     const out = await new Promise((resolve) => {
-      execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PING_BATCH_SCRIPT, '-InputFile', tmpFile, '-TimeoutMs', String(timeoutMs)], { timeout: 120000 }, (err, stdout) => {
+      execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PING_BATCH_SCRIPT, '-InputFile', tmpFile, '-TimeoutMs', String(timeoutMs)], { timeout: 400000 }, (err, stdout) => {
         resolve(err ? '' : (stdout || ''));
       });
     });
@@ -34,6 +36,221 @@ async function pingIpsBatch(ips, timeoutMs = 200) {
   } finally {
     try { fs.unlinkSync(tmpFile); } catch (e) {}
   }
+}
+
+// قراءة MAC مباشرة عبر ARP (SendARP) — تكتشف الأجهزة الصامتة التي لا ترد
+// على ICMP ولا تفتح منفذاً، وهي الطريقة التي أظهرت عشرات الأجهزة الحقيقية.
+async function arpScanIps(ips, concurrency = 128) {
+  if (!ips || ips.length === 0) return [];
+  const uniq = [...new Set(ips)];
+  const ARP_SCAN_SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'arp-scan.ps1');
+  const tmpFile = path.join(os.tmpdir(), `arp-scan-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
+  try {
+    fs.writeFileSync(tmpFile, uniq.join('\n'), 'utf-8');
+    const out = await new Promise((resolve) => {
+      execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ARP_SCAN_SCRIPT, '-InputFile', tmpFile, '-Concurrency', String(concurrency)], { timeout: 120000 }, (err, stdout) => {
+        resolve(err && !stdout ? '' : (stdout || ''));
+      });
+    });
+    const res = [];
+    for (const line of (out || '').split(/\r?\n/)) {
+      const m = line.trim().match(/^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\s+([0-9A-Fa-f:]{17})$/);
+      if (m) res.push({ ip: m[1], mac: normalizeMac(m[2]) });
+    }
+    return res;
+  } catch (e) {
+    return [];
+  } finally {
+    try { fs.unlinkSync(tmpFile); } catch (e) {}
+  }
+}
+
+// ==================== SMART SCOPE / MAC HELPERS ====================
+// Hotspot routers answer ARP for blocked or inactive leases with placeholder
+// MACs. Those must never be treated as a real device MAC.
+const FAKE_MAC_SET = new Set([
+  '00:00:00:00:00:00',
+  '00:00:00:00:00:0E',
+  '02:00:00:00:00:00',
+  'FF:FF:FF:FF:FF:FF',
+]);
+
+function normalizeMac(mac) {
+  return (mac || '').toUpperCase().replace(/-/g, ':');
+}
+
+function isMulticastMac(mac) {
+  const b = parseInt(normalizeMac(mac).slice(0, 2), 16);
+  return !isNaN(b) && (b & 1) === 1;
+}
+
+function isLocallyAdministeredMac(mac) {
+  const b = parseInt(normalizeMac(mac).slice(0, 2), 16);
+  return !isNaN(b) && (b & 2) === 2;
+}
+
+function macIsUsable(mac) {
+  const m = normalizeMac(mac);
+  if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(m)) return false;
+  if (FAKE_MAC_SET.has(m)) return false;
+  if (isMulticastMac(m)) return false;
+  return true;
+}
+
+function macKind(mac) {
+  const m = normalizeMac(mac);
+  if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(m)) return 'none';
+  if (FAKE_MAC_SET.has(m)) return 'fake';
+  if (isMulticastMac(m)) return 'multicast';
+  if (isLocallyAdministeredMac(m)) return 'random';
+  return 'unicast';
+}
+
+function ipToInt(ip) {
+  return ip.split('.').reduce((acc, oct) => ((acc * 256) + (parseInt(oct, 10) || 0)), 0);
+}
+
+// عدد البتات المشتركة بين عنوانين — نستخدمه لتوسيع النطاق إلى الشبكة الأم
+// الحقيقية عندما توزّع البوابة عناوين من /16 بينما يعطي المحوّل قناع /24.
+function commonPrefixLength(ipA, ipB) {
+  let x = ipToInt(ipA) ^ ipToInt(ipB);
+  let bits = 0;
+  while (x > 0) { bits++; x = Math.floor(x / 2); }
+  return 32 - bits;
+}
+
+function inSamePrefix(ip, baseIp, prefixLength) {
+  const size = Math.pow(2, 32 - prefixLength);
+  return Math.floor(ipToInt(ip) / size) === Math.floor(ipToInt(baseIp) / size);
+}
+
+function intToIp(n) {
+  return [Math.floor(n / 16777216) % 256, Math.floor(n / 65536) % 256, Math.floor(n / 256) % 256, n % 256].join('.');
+}
+
+function isValidIPv4(ip) {
+  const parts = String(ip || '').split('.');
+  if (parts.length !== 4) return false;
+  return parts.every(p => /^\d{1,3}$/.test(p) && parseInt(p, 10) >= 0 && parseInt(p, 10) <= 255);
+}
+
+// Enumerate the /24 prefixes that make up the real subnet the adapter is on.
+// Uses the actual prefix length (netmask) instead of assuming /24, so devices
+// on 172.21.16.x are inside the scope when the adapter mask is /16 or /22.
+function enumeratePrefixes(ip, prefixLength, maxPrefixes = 256) {
+  if (!isValidIPv4(ip)) return [];
+  const len = Math.min(Math.max(parseInt(prefixLength, 10) || 24, 16), 24);
+  const blockSize = Math.pow(2, 32 - len);
+  const base = Math.floor(ipToInt(ip) / blockSize) * blockSize;
+  const count = Math.min(Math.pow(2, 24 - len), maxPrefixes);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const prefix = intToIp(base + i * 256).split('.').slice(0, 3).join('.');
+    const firstOctet = parseInt(prefix.split('.')[0], 10);
+    if (firstOctet >= 224) continue; // multicast / experimental
+    out.push(prefix);
+  }
+  return out;
+}
+
+// Builds the sweep scope from the adapter's real netmask and every hint we
+// have (gateway, favorites, OS neighbor table). Every network is different,
+// so nothing here assumes a fixed /24 or a fixed gateway position.
+function buildScanScope(opts) {
+  const {
+    gateway, ourIp, subnet, adapter, neighbors, favorites,
+    maxSweepPrefixes = 48, maxSubnetPrefixes = 256,
+  } = opts || {};
+
+  let prefixLength = adapter && adapter.prefixLength ? parseInt(adapter.prefixLength, 10) : 24;
+  if (!(prefixLength >= 16 && prefixLength <= 24)) prefixLength = prefixLength < 16 ? 16 : 24;
+
+  let scanIp = (adapter && adapter.ip) || ourIp || gateway || '';
+  if (subnet) {
+    const [addr, bits] = String(subnet).split('/');
+    if (isValidIPv4(addr)) {
+      scanIp = addr;
+      const b = parseInt(bits, 10);
+      if (b >= 16 && b <= 24) prefixLength = b;
+    }
+  }
+  if (!isValidIPv4(scanIp)) scanIp = isValidIPv4(gateway) ? gateway : '192.168.1.1';
+
+  // في شبكات الهوتسبوت يوزّع الراوتر عناوين من /16 كامل بينما يعطي المحوّل
+  // قناعاً /24 (البوابة في 172.21.15.x والجهاز في 172.21.43.x والجوال في
+  // 172.21.3.x). لذلك إذا كانت البوابة أو جهاز مفضّل أو جار خارج قناع المحوّل
+  // نوسّع النطاق إلى الشبكة الأم المشتركة (حتى /16) بدل تجاهل تلك الشبكات.
+  const scopeHints = [];
+  scopeHints.push(gateway);
+  for (const f of (favorites || [])) scopeHints.push(f && f.ip);
+  for (const n of (neighbors || [])) {
+    // نتجاهل جيران محوّلات أخرى (VPN / Docker / VirtualBox)
+    if (adapter && adapter.ifIndex && n && n.ifIndex && n.ifIndex !== adapter.ifIndex) continue;
+    scopeHints.push(n && n.ip);
+  }
+  for (const hint of scopeHints) {
+    if (!isValidIPv4(hint) || prefixLength <= 16) continue;
+    if (!isValidIPv4(scanIp) || inSamePrefix(hint, scanIp, prefixLength)) continue;
+    const common = commonPrefixLength(scanIp, hint);
+    if (common < 16 || common >= prefixLength) continue;
+    // نفس /20 أو أضيق: نوسّع للشبكة المشتركة فقط.
+    // أوسع من ذلك داخل نفس /16 = تجميعة DHCP للهوتسبوت → نمسح /16 كاملاً.
+    prefixLength = common >= 20 ? common : 16;
+  }
+
+  const subnetPrefixes = enumeratePrefixes(scanIp, prefixLength, maxSubnetPrefixes);
+  const blockSize = Math.pow(2, 32 - prefixLength);
+  const baseInt = Math.floor(ipToInt(scanIp) / blockSize) * blockSize;
+  const cidr = `${intToIp(baseInt)}/${prefixLength}`;
+
+  const priority = [];
+  const push = (ip) => {
+    if (!isValidIPv4(ip)) return;
+    const p = String(ip).split('.').slice(0, 3).join('.');
+    if (!priority.includes(p)) priority.push(p);
+  };
+  push(ourIp);
+  push(gateway);
+  for (const f of (favorites || [])) push(f && f.ip);
+  for (const h of (neighbors || [])) push(h && h.ip);
+
+  const inside = priority.filter(p => subnetPrefixes.includes(p));
+  const ordered = inside.concat(subnetPrefixes.filter(p => !inside.includes(p)));
+
+  return {
+    cidr,
+    prefixLength,
+    scanIp,
+    subnetPrefixes,
+    // القائمة الكاملة (الأولوية أولاً) بدون اقتطاع، حتى تُمسح شبكات /16 كاملة
+    sweepPrefixes: ordered,
+    priorityPrefixes: ordered.slice(0, maxSweepPrefixes),
+    totalSubnetPrefixes: subnetPrefixes.length,
+  };
+}
+
+// Reads the real adapter netmask + gateway and the OS neighbor table in a
+// single PowerShell call.
+async function getNetworkContext() {
+  try {
+    const raw = await runPowerShell(CONTEXT_SCRIPT, []);
+    if (!raw || raw.success === false) return { adapters: [], neighbors: [], bssid: '', wifiAps: [] };
+    return { adapters: raw.adapters || [], neighbors: raw.neighbors || [], bssid: raw.bssid || '', wifiAps: raw.wifiAps || [] };
+  } catch (e) {
+    logger.warn(`[PROBE] تعذر قراءة سياق الشبكة: ${e.message}`);
+    return { adapters: [], neighbors: [], bssid: '', wifiAps: [] };
+  }
+}
+
+function pickAdapter(adapters, gateway, ourIp) {
+  if (!adapters || adapters.length === 0) return null;
+  const withGateway = adapters.filter(a => a.gateway && a.gateway !== '0.0.0.0' && a.gateway !== '');
+  const pool = withGateway.length ? withGateway : adapters;
+  const exactGateway = pool.filter(a => gateway && a.gateway === gateway);
+  const exactIp = pool.filter(a => ourIp && a.ip === ourIp);
+  const candidates = exactGateway.length ? exactGateway : (exactIp.length ? exactIp : pool);
+  const wireless = candidates.find(a => /Wireless|WiFi|WLAN|802\.11/i.test(a.description || '') || a.ssid);
+  return wireless || candidates[0];
 }
 
 function runPowerShell(scriptPath, args) {
@@ -699,7 +916,7 @@ const deepScanner = {
       const gwMac = gateway ? arpMap.get(gateway) : null;
       for (const [ip, mac] of arpMap) {
         if (ip === gateway || ip === ourIp) continue;
-        if (mac === '00:00:00:00:00:00' || mac.startsWith('01:00:5E') || mac === 'FF:FF:FF:FF:FF:FF') continue;
+        if (!macIsUsable(mac)) continue;
         const isProxy = gwMac && mac === gwMac && ip !== gateway;
         hosts.push({
           ip, mac: isProxy ? 'N/A' : mac, ttl: '',
@@ -857,78 +1074,67 @@ const deepScanner = {
       }
     } catch (e) {}
 
-    if (!subnet && gateway) {
-      const parts = gateway.split('.');
-      subnet = `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
+    // ===== سياق الشبكة الحقيقي: قناع الشبكة + Gateway + جدول الجيران =====
+    const netCtx = await getNetworkContext();
+    const adapter = pickAdapter(netCtx.adapters, gateway, ourIp);
+    if (adapter) {
+      if (adapter.gateway && adapter.gateway !== '0.0.0.0') gateway = adapter.gateway;
+      if (adapter.ip) ourIp = adapter.ip;
+      if (adapter.ssid) currentSsid = adapter.ssid;
+      logger.info(`[PROBE] سياق الشبكة: ${adapter.alias} ${adapter.ip}/${adapter.prefixLength} بوابة=${adapter.gateway || '-'}`);
     }
 
-        const prefixesToScan = new Set();
-    if (gateway) prefixesToScan.add(gateway.split('.').slice(0, 3).join('.'));
-    if (ourIp) prefixesToScan.add(ourIp.split('.').slice(0, 3).join('.'));
-    if (subnet) {
-      const [subNetAddr] = subnet.split('/');
-      const pfx = subNetAddr.split('.').slice(0, 3).join('.');
-      if (pfx.split('.').length === 3) prefixesToScan.add(pfx);
-    }
-    if (arpRet && arpRet.isSuccess && arpRet.value.hosts) {
-      for (const h of arpRet.value.hosts) {
-        // Only sweep subnets that contain a device with a real (unique) MAC;
-        // proxy-ARP entries span the whole pool and would otherwise force a
-        // sweep of dozens of /24s (slow and noisy).
-        if (h.subnet && !h.isGateway && h.hasUniqueMac) prefixesToScan.add(h.subnet);
-      }
-    }
-    // Include subnets of previously-known devices (favorites / manual) so they are
-    // always swept even if automatic discovery misses them.
+    let favoriteIps = [];
     try {
       const favoriteStore = require('./favorite-store');
-      for (const f of (favoriteStore.getWithIp ? favoriteStore.getWithIp() : [])) {
-        if (f.ip) {
-          const pfx = f.ip.split('.').slice(0, 3).join('.');
-          if (pfx.split('.').length === 3) prefixesToScan.add(pfx);
-        }
-      }
+      favoriteIps = (favoriteStore.getWithIp ? favoriteStore.getWithIp() : []).filter(f => f && f.ip);
     } catch (e) { /* favorite store unavailable */ }
 
-    const basePrefix = gateway ? gateway.split('.').slice(0, 2).join('.')
-      : (ourIp ? ourIp.split('.').slice(0, 2).join('.') : null);
-    const isLargePool = !!(basePrefix && (basePrefix.startsWith('10.') || basePrefix.startsWith('172.')));
+    const scope = buildScanScope({
+      gateway, ourIp, subnet, adapter,
+      neighbors: netCtx.neighbors, favorites: favoriteIps,
+    });
+    logger.info(`[PROBE] نطاق الفحص من قناع الشبكة: ${scope.cidr} (${scope.totalSubnetPrefixes} شبكة /24 محتملة)`);
 
-    // Helper: validate a /24 prefix is usable (no multicast/broadcast/invalid octets)
+    // شبكات الهوتسبوت غالباً /16 كامل: 256 شبكة /24 موزعة على أقسام مختلفة
+    // (اللابتوب 172.21.43.x والجوال 172.21.3.x والبوابة 172.21.15.1).
+    // لذلك نمسح كل /24 داخل القناع الحقيقي بدل حد 48 شبكة.
+    const MAX_SWEEP_PREFIXES = 256;
     const isValidPrefix = (pfx) => {
-      const parts = pfx.split('.');
-      if (parts.length !== 3) return false;
-      if (parts.some(x => isNaN(parseInt(x, 10)) || parseInt(x, 10) < 0 || parseInt(x, 10) > 255)) return false;
-      // skip multicast (224-239.x.x) and broadcast-ish (.255)
-      const first = parseInt(parts[0], 10);
-      if (first >= 224 && first <= 239) return false;
-      if (parts.includes('255')) return false;
-      return true;
+      if (!/^\d{1,3}(\.\d{1,3}){2}$/.test(String(pfx || ''))) return false;
+      const parts = pfx.split('.').map(x => parseInt(x, 10));
+      if (parts.some(x => isNaN(x) || x < 0 || x > 255)) return false;
+      return parts[0] < 224;
     };
 
-    // Adaptive subnet discovery:
-    // 1) Adjacent window around our own subnet (covers phones on nearby /24s
-    //    such as 172.21.16 when laptop is on 172.21.15) even when the device
-    //    does not answer representative pings.
-    if (isLargePool && ourIp) {
-      const ourThird = parseInt(ourIp.split('.')[2], 10);
-      const gwThird = gateway ? parseInt(gateway.split('.')[2], 10) : ourThird;
-      const lo = Math.max(0, Math.min(ourThird, gwThird) - 8);
-      const hi = Math.min(255, Math.max(ourThird, gwThird) + 8);
-      for (let t = lo; t <= hi; t++) {
-        const p = `${basePrefix}.${t}`;
-        if (isValidPrefix(p)) prefixesToScan.add(p);
-      }
+    const scopePrefixes = (scope.sweepPrefixes && scope.sweepPrefixes.length)
+      ? scope.sweepPrefixes
+      : (scope.priorityPrefixes || []);
+    const prefixesToScan = new Set(scopePrefixes.filter(isValidPrefix).slice(0, MAX_SWEEP_PREFIXES));
+
+    // أي عنوان في جدول الجيران يعني شبكة /24 نشطة — حتى لو كان الـ MAC محجوباً
+    for (const n of netCtx.neighbors) {
+      if (prefixesToScan.size >= MAX_SWEEP_PREFIXES) break;
+      if (!isValidIPv4(n.ip)) continue;
+      const p = n.ip.split('.').slice(0, 3).join('.');
+      if (scope.subnetPrefixes.includes(p) && isValidPrefix(p)) prefixesToScan.add(p);
     }
 
-    // 2) Fast representative probing of ALL /24s in the /16 using a single
-    //    PowerShell/C# parallel ping process (no ping.exe spawn storm).
-    if (isLargePool) {
-      const probeHosts = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 254];
+    // شبكات الأجهزة المفضلة داخل القناع تُفحص دائماً (خارج القناع لا فائدة من فحصها،
+    // وتُضاف نتائجها من مسار الـ API كجهاز مفضل)
+    for (const f of favoriteIps) {
+      if (prefixesToScan.size >= MAX_SWEEP_PREFIXES) break;
+      const p = String(f.ip).split('.').slice(0, 3).join('.');
+      if (isValidPrefix(p) && scope.subnetPrefixes.includes(p)) prefixesToScan.add(p);
+    }
+
+    // مسح تمثيلي سريع للشبكات غير المشمولة بالفحص الكامل (قناع أوسع من /16
+    // أو عند اقتطاع القائمة). إن كنا نفحص كل الشبكات فالمسح التمثيلي بلا فائدة.
+    if (scope.subnetPrefixes.length > prefixesToScan.size) {
+      const probeHosts = [1, 2, 3, 4, 5, 10, 20, 50, 100, 150, 200, 254];
       const allProbeIps = [];
       const ipToPrefix = new Map();
-      for (let t = 0; t <= 255; t++) {
-        const p = `${basePrefix}.${t}`;
+      for (const p of scope.subnetPrefixes) {
         if (!isValidPrefix(p)) continue;
         for (const h of probeHosts) {
           const ip = `${p}.${h}`;
@@ -940,17 +1146,14 @@ const deepScanner = {
       const discovered = new Set();
       for (const ip of responding) {
         const p = ipToPrefix.get(ip);
-        if (p) { discovered.add(p); prefixesToScan.add(p); }
+        if (!p) continue;
+        discovered.add(p);
+        if (prefixesToScan.size < MAX_SWEEP_PREFIXES) prefixesToScan.add(p);
       }
-      logger.info(`[PROBE] اكتشاف الشبكات: ${discovered.size} شبكة نشطة في ${basePrefix}.0.0/16 (adjacent window + parallel probe)`);
+      logger.info(`[PROBE] اكتشاف الشبكات: ${discovered.size} شبكة نشطة داخل ${scope.cidr} (مسح تمثيلي ${allProbeIps.length} عنوان)`);
     }
 
-    // Filter out invalid prefixes
-    for (const p of [...prefixesToScan]) {
-      if (!isValidPrefix(p)) prefixesToScan.delete(p);
-    }
-
-    const prefixes = [...prefixesToScan];
+    const prefixes = [...prefixesToScan].filter(isValidPrefix).slice(0, MAX_SWEEP_PREFIXES);
 
     if (prefixes.length === 0) {
       return { isSuccess: false, value: null, error: 'لا توجد شبكات لفحصها', statusCode: 400 };
@@ -1000,6 +1203,187 @@ const deepScanner = {
       confirmedSet.add(h.ip);
     }
 
+    const inScope = (ip) => isValidIPv4(ip) &&
+      (scope.subnetPrefixes.length === 0 || scope.subnetPrefixes.includes(ip.split('.').slice(0, 3).join('.')));
+
+    // جدول الجيران في النظام: يكشف الأجهزة التي لا ترد على Ping، والعناوين
+    // التي يخفي الهوتسبوت MAC الحقيقي لها (MAC وهمي مشترك بينها).
+    const neighborHosts = [];
+    let proxyPlaceholderCount = 0;
+    for (const n of netCtx.neighbors) {
+      if (!isValidIPv4(n.ip) || n.ip === gateway || n.ip === ourIp) continue;
+      if (!inScope(n.ip)) continue;
+      const mac = normalizeMac(n.mac);
+      const kind = macKind(mac);
+      // MAC وهمي مشترك = عنوان يعنيه الراوتر بدلاً من الأجهزة التى لا تملك MAC حقيقى
+      if (kind === 'multicast' || kind === 'none') continue;
+      if (kind === 'fake') { proxyPlaceholderCount++; continue; }
+      neighborHosts.push({ ip: n.ip, mac, kind, state: n.state || '' });
+    }
+    if (neighborHosts.length) {
+      logger.info(`[PROBE] جدول الجيران: ${neighborHosts.length} عنوان بـ MAC حقيقي`);
+    }
+
+    // نقاط البث (BSSID) المجاورة: MACs حقيقية لأجهزة شبكية موجودة فعلاً حولك،
+    // وهي متاحة حتى لو كان الهوتسبوت يخفي عناوين المشتركين.
+    const wifiApDevices = [];
+    const seenBssid = new Set();
+    for (const ap of (netCtx.wifiAps || [])) {
+      const mac = normalizeMac(ap.bssid);
+      if (!macIsUsable(mac) || seenBssid.has(mac)) continue;
+      if (ap.bssid && netCtx.bssid && mac === normalizeMac(netCtx.bssid)) continue;
+      seenBssid.add(mac);
+      wifiApDevices.push({
+        ip: 'AP', mac, openPorts: '', portCount: 0,
+        deviceType: 'Access Point (Wi-Fi)', vendor: lookupVendor(mac),
+        isGateway: false, subnet: 'wifi', hasUniqueMac: true,
+        macKind: macKind(mac), source: 'wifi-bssid', confirmation: ['wifi-bssid'],
+        hostname: ap.ssid || '', ssid: ap.ssid || '',
+        wifiSignal: ap.signal || '', wifiChannel: ap.channel || '',
+        networkTag: 'wifi-ap',
+        isSameSubnetAsGateway: false,
+      });
+    }
+    if (wifiApDevices.length) {
+      logger.info(`[PROBE] 📶 ${wifiApDevices.length} نقطة بث مجاورة بـ MAC حقيقي`);
+      for (const ap of wifiApDevices) {
+        allDevices.push(ap);
+        confirmedSet.add(`wifi:${ap.mac}`);
+      }
+    }
+    if (proxyPlaceholderCount > 0) {
+      logger.info(`[PROBE] ${proxyPlaceholderCount} عنوان يخفي الراوتر MAC الخاصة به (proxy-ARP) — تُكشف عبر API الراوتر أو التفضيل`);
+    }
+
+    // من الراوتر نفسه (DHCP leases + ARP + Hotspot): الطريقة الوحيدة لرؤية
+    // الأجهزة المعزولة عن بعضها (client-isolation) في شبكات الهوتسبوت.
+    let routerDevices = [];
+    let routerApiError = null;
+    let routerApiAvailable = false;
+    if (gateway) {
+      try {
+        mikrotikApi.setEnabled(gateway, config.router.username, config.router.password);
+        const routerData = await mikrotikApi.getAllDevices();
+        routerDevices = routerData.devices || [];
+        routerApiAvailable = routerDevices.length > 0;
+        if (!routerApiAvailable && routerData.errors && routerData.errors.length) routerApiError = routerData.errors[0];
+        logger.info(`[PROBE] من راوتر ${gateway}: ${routerDevices.length} جهاز${routerApiError ? ' (' + routerApiError + ')' : ''}`);
+      } catch (e) {
+        routerApiError = e.message;
+        logger.info(`[PROBE] واجهة الراوتر غير متاحة: ${e.message}`);
+      }
+    }
+
+    const deviceIndex = (ip) => allDevices.find(d => d.ip === ip);
+    const mergeDevice = (dev) => {
+      if (!isValidIPv4(dev.ip) || dev.ip === ourIp || dev.ip === gateway) return;
+      const existing = deviceIndex(dev.ip);
+      if (existing) {
+        if (dev.mac && dev.mac !== 'N/A' && (!existing.mac || existing.mac === 'N/A')) {
+          existing.mac = dev.mac;
+          existing.hasUniqueMac = true;
+          existing.macKind = macKind(dev.mac);
+          existing.vendor = lookupVendor(dev.mac);
+        }
+        if (dev.hostname && !existing.hostname) existing.hostname = dev.hostname;
+        if (!existing.confirmation.includes(dev.confirmation[0])) existing.confirmation.push(...dev.confirmation);
+        return;
+      }
+      allDevices.push(dev);
+      confirmedSet.add(dev.ip);
+    };
+
+    // 1.b) SNMP v2c: بديل يعمل على كثير من راوترات MikroTik حين يكون REST/API
+    // مغلقاً. يقرأ جدول ARP/DHCP/Hotspot من الراوتر ويكشف MACs الحقيقية التي
+    // يخفيها proxy-ARP — وهو المصدر الوحيد الممكن للأجهزة على شبكة معزولة.
+    let snmpDevices = [];
+    let snmpAvailable = false;
+    let snmpError = null;
+    try {
+      const hostsToTry = [];
+      if (gateway) hostsToTry.push(gateway);
+      const extraHosts = [];
+      if (gwPrefix) extraHosts.push(`${gwPrefix}.1`);
+      if (ourIp) extraHosts.push(`${ourIp.split('.').slice(0, 3).join('.')}.1`);
+      for (const f of favoriteIps) extraHosts.push(`${String(f.ip).split('.').slice(0, 3).join('.')}.1`);
+      for (const ip of extraHosts) {
+        if (hostsToTry.length >= 4) break;
+        if (isValidIPv4(ip) && !hostsToTry.includes(ip)) hostsToTry.push(ip);
+      }
+      const snmpRes = await snmpClient.discoverFromRouter(hostsToTry, { timeout: 800 });
+      snmpDevices = (snmpRes.devices || []).filter(d => d.ip && isValidIPv4(d.ip));
+      snmpAvailable = snmpDevices.length > 0;
+      if (snmpRes.routerInfo) logger.info(`[PROBE] SNMP ${snmpRes.host}: ${snmpRes.routerInfo}`);
+      if (snmpDevices.length) {
+        logger.info(`[PROBE] ✅ SNMP: ${snmpDevices.length} جهاز بـ MAC حقيقي من ${snmpRes.host} (${snmpRes.community})`);
+      } else if (snmpRes.error) {
+        snmpError = snmpRes.error;
+        logger.info(`[PROBE] SNMP غير متاح: ${snmpRes.error}`);
+      }
+    } catch (e) {
+      snmpError = e.message;
+      logger.warn(`[PROBE] خطأ SNMP: ${e.message}`);
+    }
+
+    for (const d of snmpDevices) {
+      const prefix = d.ip.split('.').slice(0, 3).join('.');
+      const mac = macIsUsable(d.mac) ? normalizeMac(d.mac) : 'N/A';
+      mergeDevice({
+        ip: d.ip, mac, openPorts: '', portCount: 0,
+        hostname: d.hostname || '',
+        deviceType: mac === 'N/A' ? 'جهاز (MAC محجوب)' : 'Client Device',
+        vendor: mac === 'N/A' ? 'Unknown' : lookupVendor(mac),
+        isGateway: false, subnet: prefix, hasUniqueMac: mac !== 'N/A',
+        macKind: mac === 'N/A' ? 'fake' : macKind(mac),
+        source: 'snmp-router',
+        confirmation: mac === 'N/A' ? ['snmp-router-no-mac'] : ['snmp-router'],
+        networkTag: `${prefix}.x`,
+        isSameSubnetAsGateway: !!(gwPrefix && prefix === gwPrefix),
+        routerStatus: 'active',
+      });
+    }
+
+    // 1) أجهزة جدول الجيران (تعمل مع الشبكات التي تحجب ICMP / تفصل الأجهزة)
+    for (const n of neighborHosts) {
+      const prefix = n.ip.split('.').slice(0, 3).join('.');
+      const isReal = n.kind === 'unicast' || n.kind === 'random';
+      mergeDevice({
+        ip: n.ip, mac: n.mac, openPorts: '', portCount: 0,
+        deviceType: isReal ? 'Client Device' : 'جهاز (MAC محجوب)',
+        vendor: isReal ? lookupVendor(n.mac) : 'Unknown',
+        isGateway: false, subnet: prefix, hasUniqueMac: isReal,
+        macKind: n.kind,
+        source: 'neighbor-table',
+        confirmation: [isReal ? 'neighbor-table' : 'mac-hidden'],
+        networkTag: `${prefix}.x`,
+        isSameSubnetAsGateway: !!(gwPrefix && prefix === gwPrefix),
+        neighborState: n.state,
+      });
+    }
+
+    // 2) أجهزة الراوتر (DHCP/ARP/Hotspot) — تتفوق على أي مصدر محلي
+    let routerAdded = 0;
+    for (const d of routerDevices) {
+      if (!isValidIPv4(d.ip)) continue;
+      const mac = macIsUsable(d.mac) ? normalizeMac(d.mac) : 'N/A';
+      const prefix = d.ip.split('.').slice(0, 3).join('.');
+      mergeDevice({
+        ip: d.ip, mac, openPorts: '', portCount: 0,
+        hostname: d.hostname || d.user || '',
+        deviceType: mac === 'N/A' ? 'جهاز (MAC محجوب)' : 'Client Device',
+        vendor: mac === 'N/A' ? 'Unknown' : lookupVendor(mac),
+        isGateway: false, subnet: prefix, hasUniqueMac: mac !== 'N/A',
+        macKind: mac === 'N/A' ? 'fake' : macKind(mac),
+        source: 'router-api',
+        confirmation: ['router-api'],
+        networkTag: `${prefix}.x`,
+        isSameSubnetAsGateway: !!(gwPrefix && prefix === gwPrefix),
+        routerStatus: d.status || (d.active ? 'active' : 'inactive'),
+      });
+      routerAdded++;
+    }
+    if (routerAdded) logger.info(`[PROBE] ✅ أجهزة الراوتر المدمجة: ${routerAdded}`);
+
             logger.info(`[PROBE] ICMP Ping Sweep لـ ${prefixes.length} شبكة...`);
     // Combine all prefixes into ONE ping-batch invocation to avoid per-process
     // PowerShell/C# startup overhead.
@@ -1013,7 +1397,10 @@ const deepScanner = {
         prefixByIp.set(ip, { prefix, isLan });
       }
     }
-    const sweepTimeout = 200;
+    // 600ms يساعد Windows على إكمال ARP مع أجهزة Wi-Fi في وضع توفير الطاقة،
+    // ونقصّرها في المسح الواسع (/16) للحفاظ على زمن مسح معقول.
+    const sweepTimeout = allSweepIps.length > 8192 ? 300 : 600;
+    logger.info(`[PROBE] ICMP لـ ${allSweepIps.length} عنوان بمهلة ${sweepTimeout}ms...`);
     const sweepResponding = await pingIpsBatch(allSweepIps, sweepTimeout);
     for (const ip of sweepResponding) {
       const info = prefixByIp.get(ip);
@@ -1038,7 +1425,58 @@ const deepScanner = {
           if (isLan) ex.isSameSubnetAsGateway = true;
         }
       }
-    }
+    }
+
+    // مسح ARP مباشر: يقرأ MAC لكل عنوان حتى لو لم يرد على ICMP أو لم يفتح منفذاً.
+    // يعمل فقط حين لا تكون الشبكة proxy-ARP (وإلا فكل الإجابات MAC وهمي واحد).
+    if (proxyPlaceholderCount < 20) {
+      const activePrefixes = new Set();
+      for (const ip of sweepResponding) {
+        const info = prefixByIp.get(ip);
+        if (info) activePrefixes.add(info.prefix);
+      }
+      if (ourIp) activePrefixes.add(ourIp.split('.').slice(0, 3).join('.'));
+      const arpPrefixes = [...activePrefixes].slice(0, 16);
+      if (arpPrefixes.length) {
+        const arpIps = [];
+        for (const prefix of arpPrefixes) {
+          for (let i = 1; i <= 254; i++) arpIps.push(`${prefix}.${i}`);
+        }
+        logger.info(`[PROBE] مسح ARP مباشر لـ ${arpIps.length} عنوان في ${arpPrefixes.length} شبكة...`);
+        const arpResults = await arpScanIps(arpIps, 128);
+        let arpAdded = 0;
+        for (const { ip, mac } of arpResults) {
+          if (!macIsUsable(mac) || ip === gateway || ip === ourIp) continue;
+          const existing = allDevices.find(d => d.ip === ip);
+          if (existing) {
+            if (!existing.hasUniqueMac) {
+              existing.mac = mac;
+              existing.macKind = macKind(mac);
+              existing.hasUniqueMac = true;
+              existing.vendor = lookupVendor(mac);
+              existing.deviceType = 'Client Device';
+              existing.source = 'arp-scan';
+              existing.confirmation = ['arp-scan'];
+              existing.isProxySuspected = false;
+              arpAdded++;
+            }
+            continue;
+          }
+          const prefix = ip.split('.').slice(0, 3).join('.');
+          allDevices.push({
+            ip, mac, openPorts: '', portCount: 0,
+            deviceType: 'Client Device', vendor: lookupVendor(mac),
+            isGateway: false, subnet: prefix, hasUniqueMac: true,
+            macKind: macKind(mac), source: 'arp-scan', confirmation: ['arp-scan'],
+            networkTag: `${prefix}.x`,
+            isSameSubnetAsGateway: !!(gwPrefix && prefix === gwPrefix),
+          });
+          confirmedSet.add(ip);
+          arpAdded++;
+        }
+        logger.info(`[PROBE] ✅ ARP مباشر: ${arpAdded} جهاز بـ MAC حقيقي`);
+      }
+    }
 
     logger.info(`[PROBE] مسح ${prefixes.length} شبكة TCP: ${prefixes.join(', ')}`);
     for (const prefix of prefixes) {
@@ -1091,8 +1529,14 @@ const deepScanner = {
       }));
       for (const [ip, mac] of arpAfter) {
         if (ip === gateway || ip === ourIp) continue;
-        if (mac === '00:00:00:00:00:00' || mac.startsWith('01:00:5E') || mac === 'FF:FF:FF:FF:FF:FF') continue;
-        const isProxyArp = !!(gwMac && mac === gwMac && ip !== gateway);
+        // MAC وهمي (00:00:00:00:00:0E ...) = إجابة proxy-ARP: العنوان موجود في
+        // الكاش لكن MACه مخفي. لا نشترط معرفة MAC البوابة مسبقاً، وإلا اختفت
+        // كل صفوف الشبكة حين لا يكون MAC البوابة مقروءاً.
+        const isProxyArp = !macIsUsable(mac) || (!!gwMac && mac === gwMac);
+        // لا نعرض عناوين multicast/broadcast كأجهزة (224.0.0.x وغيرها).
+        const firstOctet = parseInt(ip.split('.')[0], 10);
+        const lastOctet = parseInt(ip.split('.')[3], 10);
+        if (isProxyArp && (firstOctet >= 224 || firstOctet === 0 || firstOctet === 127 || lastOctet === 0 || lastOctet === 255)) continue;
         if (isProxyArp) {
           if (!confirmedSet.has(ip)) {
             const prefix = ip.split('.').slice(0, 3).join('.');
@@ -1142,6 +1586,34 @@ const deepScanner = {
     //  representative probing of the whole /16, which is faster and avoids pulling
     //  in multicast/broadcast noise prefixes like 224.0.0 or *.255.)
 
+    // تصنيف البوابة وجهازنا: لا يجب أن يظهرا كأجهزة عادية مكتشفة
+    allDevices = allDevices.filter(d => d.ip !== ourIp);
+    // البوابة قد لا ترد على ICMP ولا تفتح أي منفذ، لكنها موجودة دائماً.
+    if (gateway && isValidIPv4(gateway) && !allDevices.find(d => d.ip === gateway)) {
+      allDevices.unshift({
+        ip: gateway,
+        mac: macIsUsable(gwMac) ? normalizeMac(gwMac) : 'N/A',
+        openPorts: '', portCount: 0,
+        deviceType: 'MikroTik Router', vendor: 'MikroTik',
+        isGateway: true, subnet: gateway.split('.').slice(0, 3).join('.'), hasUniqueMac: false,
+        macKind: macKind(gwMac || ''), source: 'gateway', confirmation: ['gateway'],
+        networkTag: `${gateway.split('.').slice(0, 3).join('.')}.x`, isSameSubnetAsGateway: true,
+      });
+    }
+    const gwHost = gateway ? allDevices.find(d => d.ip === gateway) : null;
+    if (gwHost) {
+      gwHost.isGateway = true;
+      gwHost.deviceType = 'MikroTik Router';
+      gwHost.vendor = 'MikroTik';
+      if (macIsUsable(gwMac)) gwHost.mac = normalizeMac(gwMac);
+      gwHost.hasUniqueMac = macIsUsable(gwHost.mac);
+      gwHost.macKind = macIsUsable(gwHost.mac) ? macKind(gwHost.mac) : (macKind(gwMac || '') === 'fake' ? 'fake' : 'none');
+      gwHost.isConfirmed = true;
+      gwHost.source = 'gateway';
+      gwHost.confirmation = ['gateway'];
+      gwHost.isSameSubnetAsGateway = true;
+    }
+
     // Analyze port frequency to detect phantom responses
     const totalIps = prefixes.reduce((sum) => sum + 254, 0);
     const portCounts = {};
@@ -1161,41 +1633,76 @@ const deepScanner = {
       logger.info(`[PROBE] منافذ خادعة: ${[...phantomPorts].join(', ')} (تظهر في ${[...phantomPorts].map(p => `${p}:${portCounts[p]}`).join(', ')} من أصل ${totalIps} عنوان)`);
     }
 
+    // في شبكة proxy-ARP ترد البوابة على اتصال TCP لأي عنوان غير مستخدم، فتظهر
+    // أجهزة وهمية بلا MAC. نعتبرها خادعة ولا نعرضها كأجهزة حقيقية.
+    const proxyDominated = proxyPlaceholderCount >= 20;
     for (const d of allDevices) {
       d.confirmMethod = d.confirmation.join('+');
-      const hasArpConfirm = d.confirmation.includes('arp-unique-mac') || d.confirmation.includes('arp-after-sweep');
-      const hasUniqueMac = d.mac && d.mac !== 'N/A' && d.hasUniqueMac;
+      // البوابة مؤكدة دائماً بوجودها (لا تحتاج ICMP/ARP/منفذ)، ولا تُصنّف خادعة.
+      if (d.isGateway) {
+        d.isConfirmed = true;
+        d.isPhantom = false;
+        if (!d.macKind) d.macKind = macKind(d.mac);
+        d.confirmMethod = 'gateway';
+        continue;
+      }
+      const hasArpConfirm = d.confirmation.includes('arp-unique-mac') || d.confirmation.includes('arp-after-sweep') || d.confirmation.includes('neighbor-table');
+      const hasRouterConfirm = d.confirmation.includes('router-api') || d.confirmation.includes('snmp-router');
       let isPhantom = false;
 
-      if (hasArpConfirm) {
+      if (hasRouterConfirm) {
         d.isConfirmed = true;
-      } else if (d.mac === 'N/A' && d.openPorts) {
+      } else if (hasArpConfirm) {
+        d.isConfirmed = !!d.hasUniqueMac && (d.source !== 'neighbor-table' || d.neighborState === 'Reachable');
+      } else if (d.openPorts) {
         const ports = d.openPorts.split(',').filter(Boolean).map(Number);
         const hasRealPort = ports.some(p => !phantomPorts.has(p));
-        d.isConfirmed = hasRealPort;
-        if (!hasRealPort) isPhantom = true;
-      } else if (d.mac && d.mac !== 'N/A' && d.openPorts) {
-        const ports = d.openPorts.split(',').filter(Boolean).map(Number);
-        d.isConfirmed = ports.some(p => !phantomPorts.has(p)) || hasUniqueMac;
-      } else if (d.mac === 'N/A' && !d.openPorts && !hasArpConfirm && d.isSameSubnetAsGateway) {
-        isPhantom = true;
-        d.isConfirmed = false;
+        d.isConfirmed = hasRealPort || !!d.hasUniqueMac;
+        if (!hasRealPort && !d.hasUniqueMac) isPhantom = true;
+      } else if (d.hasUniqueMac) {
+        d.isConfirmed = true;
       } else {
-        d.isConfirmed = hasUniqueMac || hasArpConfirm;
+        // MAC محجوب من الهوتسبوت ولا يرد على أي منفذ: يبقى معروضاً كجهاز غير مؤكد
+        d.isConfirmed = false;
       }
 
+      if (proxyDominated && d.source === 'tcp-probe' && !d.hasUniqueMac) {
+        d.isConfirmed = false;
+        isPhantom = true;
+      }
+
+      if (!d.macKind) d.macKind = macKind(d.mac);
       d.isPhantom = isPhantom;
     }
 
-    // Remove phantom devices
-    const beforeFilter = allDevices.length;
+    // لا نحذف العناوين التي أخفى الهوتسبوت MACها: المستخدم يريد رؤية كل الأجهزة
+    // الموجودة، فتبقى الصفوف معروضة بوسم "مشتبه (proxy-ARP)" وغير مؤكدة.
+    let proxySuspectedCount = 0;
+    for (const d of allDevices) {
+      // البوابة تُعرض دائماً ومؤكدة، ولا تُعامل أبداً كعنوان غير مستخدم.
+      if (d.isGateway) continue;
+      const isProxyPlaceholder = (d.macKind === 'fake' || d.source === 'arp-proxy') && !d.openPorts && !d.hasUniqueMac;
+      if (!isProxyPlaceholder && d.isPhantom !== true) continue;
+      if (isProxyPlaceholder) proxyPlaceholderCount++;
+      d.isProxySuspected = true;
+      d.isPhantom = false;
+      d.isConfirmed = false;
+      d.mac = 'N/A';
+      d.macKind = 'none';
+      d.hasUniqueMac = false;
+      d.vendor = '';
+      d.deviceType = 'Behind Proxy-ARP';
+      d.confirmMethod = 'proxy-arp';
+      proxySuspectedCount++;
+    }
     allDevices = allDevices.filter(d => !d.isPhantom);
-    const phantomCount = beforeFilter - allDevices.length;
-    if (phantomCount > 0) logger.info(`[PROBE] تمت إزالة ${phantomCount} جهازًا وهميًا (منافذ خادعة)`);
+    if (proxySuspectedCount > 0) {
+      logger.info(`[PROBE] 🕵️ ${proxySuspectedCount} عنوان غير مؤكد (MAC مخفي عبر proxy-ARP) — تُعرض مع تعليمها`);
+    }
 
     // Classify device type properly for probe-discovered devices
     for (const d of allDevices) {
-      if (d.source === 'icmp-sweep' || d.source === 'tcp-probe') {
+      if (!d.isProxySuspected && (d.source === 'icmp-sweep' || d.source === 'tcp-probe')) {
         d.deviceType = classifyDevice({
           ip: d.ip, mac: d.mac, ttl: d.ttl || '',
           openPorts: d.openPorts || '', source: d.source,
@@ -1213,6 +1720,14 @@ const deepScanner = {
       const bb = order[b.confirmation[0]] || 9;
       return aa - bb;
     });
+
+    // شبكة معزولة: كل عناوين القناع تُجاب بـ MAC وهمي واحد (proxy-ARP) ولا
+    // يوجد جهاز واحد بـ MAC حقيقي — عندها لا يمكن كشف MACs محلياً إطلاقاً.
+    const uniqueClientMacs = allDevices.filter(d => d.hasUniqueMac && !d.isGateway && d.source !== 'wifi-bssid').length;
+    const networkIsolated = proxyPlaceholderCount >= 20 && uniqueClientMacs === 0;
+    if (networkIsolated) {
+      logger.info(`[PROBE] 🔒 شبكة معزولة/proxy-ARP: ${proxyPlaceholderCount} عنوان بـ MAC وهمي — MACs مخفية، تُرفع من الراوتر أو من التفضيل`);
+    }
 
     const duration = Date.now() - start;
     const confirmedCount = allDevices.filter(d => d.isConfirmed).length;
@@ -1238,6 +1753,20 @@ const deepScanner = {
         otherSubnetCount,
         networkStats,
         hotspotSubnet: gwPrefix ? `${gwPrefix}.x` : null,
+        scanScope: scope.cidr,
+        prefixesScanned: prefixes.length,
+        apBssid: netCtx.bssid ? normalizeMac(netCtx.bssid) : null,
+        networkIsolated,
+        proxyPlaceholderCount,
+        proxySuspectedCount,
+        wifiAccessPointCount: allDevices.filter(d => d.source === 'wifi-bssid').length,
+        hiddenMacCount: allDevices.filter(d => !d.isGateway && (d.macKind === 'fake' || d.isProxySuspected)).length,
+        randomMacCount: allDevices.filter(d => d.macKind === 'random').length,
+        routerApiAvailable,
+        routerApiError,
+        snmpAvailable,
+        snmpDeviceCount: snmpDevices.length,
+        snmpError,
         source: 'real-probe',
         _scanDuration: duration,
         _scanStart: new Date(start).toLocaleTimeString('ar-SA'),

@@ -436,8 +436,10 @@ app.get('/api/network/probe-real', async (req, res) => {
         // (wifiIp retained for logging only)
         hosts.sort((a, b) => {
           if (a.isFavorite !== b.isFavorite) return a.isFavorite ? -1 : 1;
+          // البوابة تظهر دائماً في الأعلى (بعد المفضلة) حتى لو كان MAC محجوباً
+          if (a.isGateway !== b.isGateway) return a.isGateway ? -1 : 1;
           if (a.hasUniqueMac !== b.hasUniqueMac) return a.hasUniqueMac ? -1 : 1;
-          const order = { 'tcp-connect': 0, 'arp-unique-mac': 1, 'arp-after-sweep': 2, 'icmp-reply': 3, 'arp-proxy': 4, 'favorite': 5 };
+          const order = { 'gateway': 0, 'router-api': 1, 'tcp-connect': 2, 'arp-unique-mac': 3, 'neighbor-table': 4, 'arp-after-sweep': 5, 'icmp-reply': 6, 'arp-proxy': 7, 'favorite': 8 };
           const aC = a.confirmation ? a.confirmation[0] : '';
           const bC = b.confirmation ? b.confirmation[0] : '';
           return (order[aC] || 9) - (order[bC] || 9);

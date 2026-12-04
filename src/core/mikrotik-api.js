@@ -24,19 +24,58 @@ class MikrotikApi {
     if (port) this.port = port;
     if (useSsl !== undefined) this.useSsl = useSsl;
     this._enabled = !!host;
+    this._detected = null;
   }
 
-  _request(endpoint) {
-    return new Promise((resolve, reject) => {
-      if (!this._enabled || !this.host) {
-        reject(new Error('MikroTik API not configured'));
-        return;
+  _connectTest(port, timeoutMs = 1200) {
+    return new Promise((resolve) => {
+      const sock = require('net').connect({ host: this.host, port });
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        try { sock.destroy(); } catch (e) { /* ignore */ }
+        resolve(ok);
+      };
+      sock.setTimeout(timeoutMs);
+      sock.once('connect', () => finish(true));
+      sock.once('error', () => finish(false));
+      sock.once('timeout', () => finish(false));
+    });
+  }
+
+  // كل راوتر يختلف: بعضها يفتح REST على 443/https وأخرى على 80/http فقط.
+  // نكتشف المنفذ المستجيب فعلياً بدل افتراض 443.
+  async _detectEndpoint() {
+    if (this._detected) return this._detected;
+    const candidates = [
+      { port: 443, ssl: true },
+      { port: 80, ssl: false },
+      { port: this.port || 443, ssl: this.useSsl !== false },
+    ];
+    const seen = new Set();
+    for (const c of candidates) {
+      const key = `${c.ssl}:${c.port}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (await this._connectTest(c.port)) {
+        this._detected = c;
+        this.port = c.port;
+        this.useSsl = c.ssl;
+        return c;
       }
+    }
+    this._detected = { port: this.port, ssl: this.useSsl !== false };
+    return this._detected;
+  }
+
+  _requestOnce(endpoint, useSsl, port) {
+    return new Promise((resolve, reject) => {
       const auth = Buffer.from(`${this.username}:${this.password}`).toString('base64');
-      const lib = this.useSsl ? https : http;
+      const lib = useSsl ? https : http;
       const options = {
         hostname: this.host,
-        port: this.port,
+        port: port,
         path: `/rest/${endpoint}`,
         method: 'GET',
         headers: {
@@ -70,6 +109,12 @@ class MikrotikApi {
       });
       req.end();
     });
+  }
+
+  async _request(endpoint) {
+    if (!this._enabled || !this.host) throw new Error('MikroTik API not configured');
+    const ep = await this._detectEndpoint();
+    return this._requestOnce(endpoint, ep.ssl, ep.port);
   }
 
   async getDhcpLeases() {

@@ -889,7 +889,9 @@ function renderScanTable(d) {
       const typeIcon=h.isGateway?'🚪':(h.isConfirmed?'✅':h.hasUniqueMac?'📱':'🔄');
       const noMac=h.mac==='N/A'||!h.mac;
       const macDisplay=noMac
-        ? `<span style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.2);color:rgba(255,255,255,0.35)" onclick="event.stopPropagation();openManualAdd('${h.ip}')" title="انقر لتعيين MAC يدوي">🔁 تعيين MAC</span>`
+        ? ((h.isGateway||h.isProxySuspected)
+            ? `<span style="color:rgba(255,255,255,0.35);font-size:.7rem" title="MAC مخفي عبر proxy-ARP — يظهر عند تفعيل MikroTik API أو SNMP، أو بتعيينه يدوياً">🛡️ مخفي (proxy-ARP)</span>`
+            : `<span style="cursor:pointer;border-bottom:1px dashed rgba(255,255,255,0.2);color:rgba(255,255,255,0.35)" onclick="event.stopPropagation();openManualAdd('${h.ip}')" title="انقر لتعيين MAC يدوي">🔁 تعيين MAC</span>`)
         : h.mac;
       const hostnameDisplay=h.hostname?`<span style="color:rgba(255,255,255,0.5);font-size:.65rem;display:block">${h.hostname}</span>`:'';
       const ssidDisplay=h.ssid||scanSsid;
@@ -904,15 +906,15 @@ function renderScanTable(d) {
       const isFav=h.isFavorite;
       const starHtml=noMac?'<span style="color:rgba(255,255,255,0.06);font-size:.9rem">☆</span>':(isFav===true?'<span style="cursor:pointer;font-size:1rem;color:#fbbf24" onclick="event.stopPropagation();toggleFavorite(\''+h.mac+'\',this)">⭐</span>':'<span style="cursor:pointer;font-size:1rem;color:rgba(255,255,255,0.15);transition:color .2s" onclick="event.stopPropagation();toggleFavorite(\''+h.mac+'\',this)" onmouseover="this.style.color=\'rgba(255,255,255,0.6)\'" onmouseout="this.style.color=\'rgba(255,255,255,0.15)\'">☆</span>');
       return `<tr${h.isPotentialHotspotUser?' style="background:rgba(34,197,94,0.05)"':''} data-ispot="${h.isPotentialHotspotUser?'1':'0'}" style="${h.isPotentialHotspotUser?'':'background:'+netBg}"><td style="text-align:center">${starHtml}</td><td>${i+1}</td><td dir="ltr">${h.ip}${hostnameDisplay}${portsInfo}</td>
-      <td dir="ltr" style="font-family:'Courier New',monospace;font-size:.7rem">${macDisplay}</td>
+      <td dir="ltr" style="font-family:'Courier New',monospace;font-size:.7rem">${macDisplay}${h.macKind==='random'?'<span title="MAC عشوائي (خصوصية الجهاز)" style="margin-right:3px;font-size:.65rem">🎭</span>':''}${h.macKind==='fake'&&!h.isGateway?'<span title="الهوتسبوت يخفي MAC هذا الجهاز" style="margin-right:3px;font-size:.65rem">🛡️</span>':''}</td>
       <td style="font-size:.65rem;color:rgba(255,255,255,0.4);max-width:120px;overflow:hidden;text-overflow:ellipsis">${ssidDisplay}</td>
       <td style="font-size:.6rem;text-align:center">${netBadge}</td>
-      <td><span style="color:${vc};font-size:.75rem">${h.deviceType||h.vendor||'Unknown'}</span> ${hotspotBadge}${h.isConfirmed?'<span style="background:rgba(34,197,94,0.2);color:#22c55e;font-size:.6rem;padding:1px 5px;border-radius:4px;margin-right:3px">✔ مؤكد</span>':''}</td>
+      <td><span style="color:${vc};font-size:.75rem">${h.deviceType||h.vendor||'Unknown'}</span> ${hotspotBadge}${h.isConfirmed?'<span style="background:rgba(34,197,94,0.2);color:#22c55e;font-size:.6rem;padding:1px 5px;border-radius:4px;margin-right:3px">✔ مؤكد</span>':''}${h.isProxySuspected?'<span style="background:rgba(245,158,11,0.15);color:#f59e0b;font-size:.6rem;padding:1px 5px;border-radius:4px;margin-right:3px" title="الهوتسبوت يخفي MAC هذا العنوان، وقد يكون غير مستخدم">🕵️ غير مؤكد</span>':''}</td>
       <td style="font-size:.65rem;color:rgba(255,255,255,0.4)">${h.source||'-'}</td>
       <td>${typeIcon}</td>
       <td style="display:flex;gap:3px;flex-wrap:wrap">
-        ${h.isGateway?'<span style="color:rgba(255,255,255,0.3);font-size:.7rem;padding:4px 8px">🚪 البوابة</span>':(h.hasUniqueMac||h.isConfirmed)&&h.mac&&h.mac!=='N/A'&&!h.duplicateOui?`<button class="btn btn-s btn-sm" onclick='hijackTarget(${JSON.stringify({ip:h.ip,mac:h.mac,vendor:h.deviceType||h.vendor,ssid:h.ssid||scanSsid}).replace(/'/g,"\\'")})'>🎯 اختراق</button>`:h.duplicateOui?'<span style="color:rgba(255,255,255,0.15);font-size:.65rem">🔁 OUI مشترك</span>':'<span style="color:rgba(255,255,255,0.15);font-size:.65rem">⚙️ proxy</span>'}
-        ${h.isGateway?'':`<button class="btn btn-d btn-sm" onclick='disconnectTarget(${JSON.stringify({ip:h.ip,mac:h.mac}).replace(/'/g,"\\'")})'>🔌 فصل</button>`}
+        ${h.source==='wifi-bssid'?'<span style="color:rgba(255,255,255,0.3);font-size:.7rem;padding:4px 8px">📶 نقطة بث</span>':h.isGateway?'<span style="color:rgba(255,255,255,0.3);font-size:.7rem;padding:4px 8px">🚪 البوابة</span>':(h.hasUniqueMac||h.isConfirmed)&&h.mac&&h.mac!=='N/A'&&!h.duplicateOui?`<button class="btn btn-s btn-sm" onclick='hijackTarget(${JSON.stringify({ip:h.ip,mac:h.mac,vendor:h.deviceType||h.vendor,ssid:h.ssid||scanSsid}).replace(/'/g,"\\'")})'>🎯 اختراق</button>`:h.duplicateOui?'<span style="color:rgba(255,255,255,0.15);font-size:.65rem">🔁 OUI مشترك</span>':'<span style="color:rgba(255,255,255,0.15);font-size:.65rem">⚙️ proxy</span>'}
+        ${h.isGateway||h.source==='wifi-bssid'?'':`<button class="btn btn-d btn-sm" onclick='disconnectTarget(${JSON.stringify({ip:h.ip,mac:h.mac}).replace(/'/g,"\\'")})'>🔌 فصل</button>`}
       </td></tr>`
     }).join('');
   }
@@ -993,8 +995,18 @@ async function scanNetwork(mode){
     }
     const hosts=d.hosts||[];
 
-    const typeLabels={'router-query':'📡 من الراوتر','fallback':'🔍 مسح احتياطي','deep-scan':'🔍 فحص عميق','arp-only':'📡 ARP','real-probe':'🎯 مسح يقيني','unknown':'غير معروف'};
-    st.textContent='المصدر: '+(typeLabels[d.source]||d.source)+(d.apiAvailable?' (API الراوتر متصل)':'')+(d.apiError?' (API الراوتر: '+d.apiError+')':'');
+    const typeLabels={'router-query':'📡 من الراوتر','fallback':'🔍 مسح احتياطي','deep-scan':'🔍 فحص عميق','arp-only':'📡 ARP','real-probe':'🎯 مسح يقيني','snmp-router':'📡 SNMP','unknown':'غير معروف'};
+    st.textContent='المصدر: '+(typeLabels[d.source]||d.source)+(d.scanScope?' | نطاق: '+d.scanScope+' ('+d.prefixesScanned+' شبكة)':'')+(d.routerApiAvailable?' | 📡 أجهزة الراوتر':'')+(d.apiAvailable?' (API الراوتر متصل)':'')+(d.apiError?' (API الراوتر: '+d.apiError+')':'');
+    if(d.snmpDeviceCount>0) st.textContent+=' | 📡 '+d.snmpDeviceCount+' جهاز من SNMP';
+    else if(d.snmpError) st.textContent+=' | 📡 SNMP: '+d.snmpError;
+    if(d.hiddenMacCount>0) st.textContent+=' | 🛡️ '+d.hiddenMacCount+' MAC مخفي';
+    if(d.proxySuspectedCount>0) st.textContent+=' | 🕵️ '+d.proxySuspectedCount+' عنوان غير مؤكد (proxy-ARP)';
+    if(d.proxyPlaceholderCount>0) st.textContent+=' | 🔁 '+d.proxyPlaceholderCount+' عنوان proxy-ARP';
+    if(d.randomMacCount>0) st.textContent+=' | 🎭 '+d.randomMacCount+' MAC عشوائي';
+    if(!d.apiAvailable && !d.routerApiAvailable) st.textContent+=' | 📡 فعّل بيانات MikroTik API لكشف MACs المخفية';
+    if(d.wifiAccessPointCount>0) st.textContent+=' | 📶 '+d.wifiAccessPointCount+' نقطة بث بـ MAC حقيقي';
+    if(d.apBssid) st.textContent+=' | 📶 نقطة البث: '+d.apBssid;
+    if(d.networkIsolated) st.textContent+=' | 🔒 الشبكة معزولة (proxy-ARP): MACs مخفية تماماً — استخدم MikroTik API أو التفضيل';
     
     // تحديث البيانات المخزنة وعرض الجدول
     scanData = d;
