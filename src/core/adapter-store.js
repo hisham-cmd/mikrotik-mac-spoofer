@@ -53,7 +53,6 @@ function formatMac(mac) {
 load();
 
 const LIST_PS = [
-  "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
   "$wlan = @{}",
   "try { $cur=$null; foreach($line in (netsh wlan show interfaces 2>$null)) { if($line -match '^\\s+Name\\s+:\\s+(.+)$'){$cur=$Matches[1].Trim()} elseif($line -match '^\\s+SSID\\s+:\\s+(.+)$' -and $cur){$wlan[$cur]=$Matches[1].Trim()} } } catch {}",
   "$adapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceDescription -match 'Wireless|WiFi|WLAN|802\\.11' })",
