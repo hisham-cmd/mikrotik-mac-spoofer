@@ -18,33 +18,23 @@ $csharp = @'
 using System;
 using System.Collections.Concurrent;
 using System.Net.NetworkInformation;
-using System.Threading;
 using System.Threading.Tasks;
 public class BatchPing {
-    // SendPingAsync بدل Send المتزامن: يرفع الإنتاجية من ~20 إلى ~500 عنوان/ثانية
-    // على شبكات Wi-Fi، وهو ما يجعل مسح /16 كاملاً ممكناً.
-    public static async Task<string[]> Run(string[] ips, int timeoutMs) {
+    public static string[] Run(string[] ips, int timeoutMs) {
         var bag = new ConcurrentBag<string>();
-        var sem = new SemaphoreSlim(384);
-        var tasks = new Task[ips.Length];
-        for (int i = 0; i < ips.Length; i++) {
-            string ip = ips[i];
-            tasks[i] = Task.Run(async () => {
-                await sem.WaitAsync().ConfigureAwait(false);
-                try {
-                    using (var p = new Ping()) {
-                        var r = await p.SendPingAsync(ip, timeoutMs).ConfigureAwait(false);
-                        if (r.Status == IPStatus.Success) bag.Add(ip);
-                    }
-                } catch { } finally { sem.Release(); }
-            });
-        }
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        Parallel.ForEach(ips, new ParallelOptions { MaxDegreeOfParallelism = 256 }, ip => {
+            try {
+                using (var p = new Ping()) {
+                    var r = p.Send(ip, timeoutMs);
+                    if (r.Status == IPStatus.Success) bag.Add(ip);
+                }
+            } catch {}
+        });
         return bag.ToArray();
     }
 }
 '@
 try { Add-Type -TypeDefinition $csharp -ErrorAction Stop } catch {}
 
-$res = [BatchPing]::Run($ips, $TimeoutMs).GetAwaiter().GetResult()
+$res = [BatchPing]::Run($ips, $TimeoutMs)
 foreach ($ip in $res) { Write-Output $ip }

@@ -182,16 +182,13 @@ const networkScanner = {
         };
       }
 
-      // MACs that are locally administered (randomized) are real phones and
-      // must not be dropped; only multicast/broadcast entries are filtered.
       const hosts = (raw.hosts || [])
-        .filter(h => h.mac && !isMulticast(h.mac))
+        .filter(h => h.mac && !isMulticast(h.mac) && !isLocalMac(h.mac))
         .map(h => ({
           ip: h.ip,
           mac: h.mac,
           ouiPrefix: h.oui_prefix,
           vendor: lookupVendor(h.mac),
-          macKind: isLocalMac(h.mac) ? 'random' : 'unicast',
           type: h.type || 'dynamic',
           isGateway: h.ip === raw.gateway,
           isOurs: h.ip === raw.ourIp,
