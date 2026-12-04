@@ -66,7 +66,6 @@ const LIST_PS = [
   "  $out += [pscustomobject]@{ name=$a.Name; description=$a.InterfaceDescription; status=$a.Status; macAddress=$a.MacAddress; permanentAddress=$perm; ipAddress=$ip; gateway=$gw; ssid=$ssid; interfaceIndex=$a.ifIndex }",
   "}",
   "if ($out.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject @($out) -Compress -Depth 3 }",
-  "exit 0",
 ].join('; ');
 
 function runPowerShell(command, timeout = 15000) {

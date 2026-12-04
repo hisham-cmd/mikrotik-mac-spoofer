@@ -406,34 +406,12 @@ app.get('/api/network/probe-real', async (req, res) => {
           }
         });
 
-                // Append any favorite (known) device whose IP was not discovered during
-        // the scan, so saved phones/clients always appear in results.
-        try {
-          const knownFavs = (favoriteStore.getWithIp ? favoriteStore.getWithIp() : []);
-          for (const f of knownFavs) {
-            if (!f.ip || hosts.find(h => h.ip === f.ip)) continue;
-            const mac = f.mac || 'N/A';
-            const prefix = f.ip.split('.').slice(0, 3).join('.');
-            const _gwPrefix = (result.value.gateway || '').split('.').slice(0, 3).join('.');
-            hosts.push({
-              ip: f.ip, mac, openPorts: '', portCount: 0,
-              deviceType: 'Client Device', vendor: (mac !== 'N/A' ? (networkScanner.lookupVendor ? networkScanner.lookupVendor(mac) : 'Unknown') : 'Unknown'),
-              isGateway: false, subnet: prefix, hasUniqueMac: mac !== 'N/A',
-              source: 'favorite',
-              confirmation: ['favorite'],
-              networkTag: `${prefix}.x`,
-              isSameSubnetAsGateway: !!(prefix && prefix === _gwPrefix),
-              isFavorite: true, isConfirmed: true,
-            });
-          }
-        } catch (e) {}
-
-        // Do not restrict results to the adapter's own /24: hotspot pools span
-        // multiple /24 subnets (e.g. 172.21.14-37), so filtering here would
-        // hide devices on adjacent subnets (including the user's phone).
         let wifiIp = '';
         try { const info = await wifiManager.getAdapterInfo(); wifiIp = info.ipAddress || ''; } catch {}
-        // (wifiIp retained for logging only)
+        if (wifiIp) {
+          const prefix = wifiIp.split('.').slice(0, 3).join('.');
+          hosts = hosts.filter(h => h.ip && h.ip.startsWith(prefix));
+        }
         hosts.sort((a, b) => {
           if (a.isFavorite !== b.isFavorite) return a.isFavorite ? -1 : 1;
           if (a.hasUniqueMac !== b.hasUniqueMac) return a.hasUniqueMac ? -1 : 1;

@@ -9,32 +9,8 @@ const config = require('../../config/default.json');
 const SCAN_SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'scan-deep.ps1');
 const FALLBACK_SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'scan-fallback.ps1');
 const POWER_SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'scan-power.ps1');
-const PING_BATCH_SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'ping-batch.ps1');
 
 const mikrotikApi = new MikrotikApi(config.router || {});
-const fs = require('fs');
-const os = require('os');
-
-// Ping a list of IPs in a single PowerShell process (C# parallel Ping) instead of
-// spawning one ping.exe per IP. Returns array of responding IPs.
-async function pingIpsBatch(ips, timeoutMs = 200) {
-  if (!ips || ips.length === 0) return [];
-  const uniq = [...new Set(ips)];
-  const tmpFile = path.join(os.tmpdir(), `ping-batch-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
-  try {
-    fs.writeFileSync(tmpFile, uniq.join('\n'), 'utf-8');
-    const out = await new Promise((resolve) => {
-      execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PING_BATCH_SCRIPT, '-InputFile', tmpFile, '-TimeoutMs', String(timeoutMs)], { timeout: 120000 }, (err, stdout) => {
-        resolve(err ? '' : (stdout || ''));
-      });
-    });
-    return (out || '').split(/\r?\n/).map(s => s.trim()).filter(s => /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(s));
-  } catch (e) {
-    return [];
-  } finally {
-    try { fs.unlinkSync(tmpFile); } catch (e) {}
-  }
-}
 
 function runPowerShell(scriptPath, args) {
   return new Promise((resolve, reject) => {
@@ -862,7 +838,7 @@ const deepScanner = {
       subnet = `${parts[0]}.${parts[1]}.${parts[2]}.0/24`;
     }
 
-        const prefixesToScan = new Set();
+    const prefixesToScan = new Set();
     if (gateway) prefixesToScan.add(gateway.split('.').slice(0, 3).join('.'));
     if (ourIp) prefixesToScan.add(ourIp.split('.').slice(0, 3).join('.'));
     if (subnet) {
@@ -872,86 +848,10 @@ const deepScanner = {
     }
     if (arpRet && arpRet.isSuccess && arpRet.value.hosts) {
       for (const h of arpRet.value.hosts) {
-        // Only sweep subnets that contain a device with a real (unique) MAC;
-        // proxy-ARP entries span the whole pool and would otherwise force a
-        // sweep of dozens of /24s (slow and noisy).
-        if (h.subnet && !h.isGateway && h.hasUniqueMac) prefixesToScan.add(h.subnet);
+        if (h.subnet && !h.isGateway) prefixesToScan.add(h.subnet);
       }
     }
-    // Include subnets of previously-known devices (favorites / manual) so they are
-    // always swept even if automatic discovery misses them.
-    try {
-      const favoriteStore = require('./favorite-store');
-      for (const f of (favoriteStore.getWithIp ? favoriteStore.getWithIp() : [])) {
-        if (f.ip) {
-          const pfx = f.ip.split('.').slice(0, 3).join('.');
-          if (pfx.split('.').length === 3) prefixesToScan.add(pfx);
-        }
-      }
-    } catch (e) { /* favorite store unavailable */ }
-
-    const basePrefix = gateway ? gateway.split('.').slice(0, 2).join('.')
-      : (ourIp ? ourIp.split('.').slice(0, 2).join('.') : null);
-    const isLargePool = !!(basePrefix && (basePrefix.startsWith('10.') || basePrefix.startsWith('172.')));
-
-    // Helper: validate a /24 prefix is usable (no multicast/broadcast/invalid octets)
-    const isValidPrefix = (pfx) => {
-      const parts = pfx.split('.');
-      if (parts.length !== 3) return false;
-      if (parts.some(x => isNaN(parseInt(x, 10)) || parseInt(x, 10) < 0 || parseInt(x, 10) > 255)) return false;
-      // skip multicast (224-239.x.x) and broadcast-ish (.255)
-      const first = parseInt(parts[0], 10);
-      if (first >= 224 && first <= 239) return false;
-      if (parts.includes('255')) return false;
-      return true;
-    };
-
-    // Adaptive subnet discovery:
-    // 1) Adjacent window around our own subnet (covers phones on nearby /24s
-    //    such as 172.21.16 when laptop is on 172.21.15) even when the device
-    //    does not answer representative pings.
-    if (isLargePool && ourIp) {
-      const ourThird = parseInt(ourIp.split('.')[2], 10);
-      const gwThird = gateway ? parseInt(gateway.split('.')[2], 10) : ourThird;
-      const lo = Math.max(0, Math.min(ourThird, gwThird) - 8);
-      const hi = Math.min(255, Math.max(ourThird, gwThird) + 8);
-      for (let t = lo; t <= hi; t++) {
-        const p = `${basePrefix}.${t}`;
-        if (isValidPrefix(p)) prefixesToScan.add(p);
-      }
-    }
-
-    // 2) Fast representative probing of ALL /24s in the /16 using a single
-    //    PowerShell/C# parallel ping process (no ping.exe spawn storm).
-    if (isLargePool) {
-      const probeHosts = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 254];
-      const allProbeIps = [];
-      const ipToPrefix = new Map();
-      for (let t = 0; t <= 255; t++) {
-        const p = `${basePrefix}.${t}`;
-        if (!isValidPrefix(p)) continue;
-        for (const h of probeHosts) {
-          const ip = `${p}.${h}`;
-          allProbeIps.push(ip);
-          ipToPrefix.set(ip, p);
-        }
-      }
-      const responding = await pingIpsBatch(allProbeIps, 150);
-      const discovered = new Set();
-      for (const ip of responding) {
-        const p = ipToPrefix.get(ip);
-        if (p) { discovered.add(p); prefixesToScan.add(p); }
-      }
-      logger.info(`[PROBE] اكتشاف الشبكات: ${discovered.size} شبكة نشطة في ${basePrefix}.0.0/16 (adjacent window + parallel probe)`);
-    }
-
-    // Filter out invalid prefixes
-    for (const p of [...prefixesToScan]) {
-      if (!isValidPrefix(p)) prefixesToScan.delete(p);
-    }
-
     const prefixes = [...prefixesToScan];
-
     if (prefixes.length === 0) {
       return { isSuccess: false, value: null, error: 'لا توجد شبكات لفحصها', statusCode: 400 };
     }
@@ -1000,52 +900,48 @@ const deepScanner = {
       confirmedSet.add(h.ip);
     }
 
-            logger.info(`[PROBE] ICMP Ping Sweep لـ ${prefixes.length} شبكة...`);
-    // Combine all prefixes into ONE ping-batch invocation to avoid per-process
-    // PowerShell/C# startup overhead.
-    const prefixByIp = new Map();
-    const allSweepIps = [];
+    logger.info(`[PROBE] ICMP Ping Sweep لـ ${prefixes.length} شبكة...`);
     for (const prefix of prefixes) {
       const isLan = !!(gwPrefix && prefix === gwPrefix);
-      for (let i = 1; i <= 254; i++) {
-        const ip = `${prefix}.${i}`;
-        allSweepIps.push(ip);
-        prefixByIp.set(ip, { prefix, isLan });
-      }
-    }
-    const sweepTimeout = 200;
-    const sweepResponding = await pingIpsBatch(allSweepIps, sweepTimeout);
-    for (const ip of sweepResponding) {
-      const info = prefixByIp.get(ip);
-      if (!info) continue;
-      const { prefix, isLan } = info;
-      if (!confirmedSet.has(ip)) {
-        allDevices.push({
-          ip, mac: 'N/A', openPorts: '', portCount: 0,
-          deviceType: 'Client Device', vendor: 'Unknown',
-          isGateway: false, subnet: prefix, hasUniqueMac: false,
-          source: 'icmp-sweep',
-          confirmation: ['icmp-reply'],
-          networkTag: `${prefix}.x`,
-          isSameSubnetAsGateway: isLan,
-        });
-        confirmedSet.add(ip);
-      } else {
-        const ex = allDevices.find(d => d.ip === ip);
-        if (ex) {
-          ex.confirmation.push('icmp-reply');
-          if (!ex.networkTag) ex.networkTag = `${prefix}.x`;
-          if (isLan) ex.isSameSubnetAsGateway = true;
+      const pingTimeout = isLan ? '100' : '200';
+      const batchSize = isLan ? 40 : 30;
+      const pingIPfast = (ip) => new Promise(r => {
+        execFile('ping', ['-n', '1', '-w', pingTimeout, ip], { timeout: isLan ? 800 : 1500 }, e => r(!e));
+      });
+      const ipList = Array.from({ length: 254 }, (_, i) => `${prefix}.${i + 1}`);
+      for (let b = 0; b < ipList.length; b += batchSize) {
+        const batch = ipList.slice(b, b + batchSize);
+        const results = await Promise.all(batch.map(ip => pingIPfast(ip)));
+        for (let j = 0; j < results.length; j++) {
+          if (results[j]) {
+            const ip = batch[j];
+            if (!confirmedSet.has(ip)) {
+              allDevices.push({
+                ip, mac: 'N/A', openPorts: '', portCount: 0,
+                deviceType: 'Client Device', vendor: 'Unknown',
+                isGateway: false, subnet: prefix, hasUniqueMac: false,
+                source: 'icmp-sweep',
+                confirmation: ['icmp-reply'],
+                networkTag: `${prefix}.x`,
+                isSameSubnetAsGateway: isLan,
+              });
+              confirmedSet.add(ip);
+            } else {
+              const ex = allDevices.find(d => d.ip === ip);
+              if (ex) {
+                ex.confirmation.push('icmp-reply');
+                if (!ex.networkTag) ex.networkTag = `${prefix}.x`;
+                if (isLan) ex.isSameSubnetAsGateway = true;
+              }
+            }
+          }
         }
       }
-    }
+    }
 
     logger.info(`[PROBE] مسح ${prefixes.length} شبكة TCP: ${prefixes.join(', ')}`);
     for (const prefix of prefixes) {
       const isLan = !!(gwPrefix && prefix === gwPrefix);
-      // Skip TCP port probing on non-LAN (hotspot) subnets to keep scan time
-      // reasonable; those devices are still discovered via ICMP + ARP sweep.
-      if (!isLan) continue;
       const batchSize = isLan ? 10 : 15;
       const ipList = Array.from({ length: 254 }, (_, i) => `${prefix}.${i + 1}`);
       for (let b = 0; b < ipList.length; b += batchSize) {
@@ -1069,12 +965,18 @@ const deepScanner = {
 
     // Force ARP population for discovered devices with missing MACs
     logger.info(`[PROBE] إجبار ARP على التعرف على الأجهزة المكتشفة...`);
-    // Force ARP population only for devices that may yield a unique MAC (skip
-    // proxy-ARP entries, which are answered by the gateway and never resolve).
-    const devicesNeedingMAC = allDevices.filter(d => d.mac === 'N/A' && d.ip !== gateway && d.ip !== ourIp && d.source !== 'arp-proxy');
-        if (devicesNeedingMAC.length > 0) {
+    const devicesNeedingMAC = allDevices.filter(d => d.mac === 'N/A' && d.ip !== gateway && d.ip !== ourIp);
+    if (devicesNeedingMAC.length > 0) {
       logger.info(`[PROBE] إرسال ping لـ ${devicesNeedingMAC.length} جهاز لملء ARP cache...`);
-      await pingIpsBatch(devicesNeedingMAC.map(d => d.ip), 200);
+      const forcePing = (ip) => new Promise(r => {
+        execFile('ping', ['-n', '1', '-w', '300', ip], { timeout: 1000 }, () => r());
+      });
+      const batchSize = 20;
+      for (let b = 0; b < devicesNeedingMAC.length; b += batchSize) {
+        const batch = devicesNeedingMAC.slice(b, b + batchSize);
+        await Promise.all(batch.map(d => forcePing(d.ip)));
+      }
+      // Wait for ARP cache to populate
       await new Promise(r => setTimeout(r, 500));
       logger.info(`[PROBE] انتظار 500ms لتحديث ARP cache...`);
     }
@@ -1137,10 +1039,6 @@ const deepScanner = {
     } catch (e) {
       logger.warn(`[PROBE] فشل إعادة قراءة ARP: ${e.message}`);
     }
-
-    // (Convergence pass removed: discovery now uses adjacent window + fast parallel
-    //  representative probing of the whole /16, which is faster and avoids pulling
-    //  in multicast/broadcast noise prefixes like 224.0.0 or *.255.)
 
     // Analyze port frequency to detect phantom responses
     const totalIps = prefixes.reduce((sum) => sum + 254, 0);

@@ -122,9 +122,7 @@ const wifiManager = {
         const result = await runPowerShell(SPOOF_SCRIPT, args);
         if (result.success) {
           logger.info(`MAC spoofed: ${result.oldMac} -> ${result.newMac}`);
-          if (!options.skipWait) {
-            await this._waitForConnection(RECONNECT_DELAY);
-          }
+          await this._waitForConnection(RECONNECT_DELAY);
           const ret = { 
             success: true,
             oldMac: result.oldMac, 
