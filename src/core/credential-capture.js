@@ -40,7 +40,19 @@ function saveStore() {
 
 loadStore();
 
+/**
+ * توحيد صيغة MAC إلى AA:BB:CC:DD:EE:FF حتى تتطابق بيانات المسح مع بيانات الاقتناص
+ */
+function normalizeMac(mac) {
+  if (!mac) return '';
+  const hex = String(mac).toUpperCase().replace(/[^0-9A-F]/g, '');
+  if (hex.length !== 12) return String(mac).toUpperCase().replace(/-/g, ':');
+  return hex.match(/.{2}/g).join(':');
+}
+
 const credentialCapture = {
+  normalizeMac,
+
   getCredentials(limit = 100) {
     return credentials.slice(0, limit);
   },
@@ -49,11 +61,11 @@ const credentialCapture = {
     const tag = adapterStore.getAdapterTag();
     const adapter = extra.adapter || tag.adapter || '';
     const adapterMac = extra.adapterMac || tag.adapterMac || '';
-    const mac = (extra.victimMac || '').toUpperCase();
+    const mac = normalizeMac(extra.victimMac);
 
     // دمج السجلات لنفس المستخدم بدل التكرار (حسب القيد: منع تكرار السجلات ودمج بيانات المستخدم)
     const existing = credentials.find(c =>
-      c.username === username && (c.victimMac || '').toUpperCase() === mac
+      c.username === username && normalizeMac(c.victimMac) === mac
     );
     if (existing) {
       existing.captureCount = (existing.captureCount || 1) + 1;
@@ -74,7 +86,7 @@ const credentialCapture = {
       domain: extra.domain || '',
       password: extra.password || '',
       source: extra.source || 'manual',
-      victimMac: extra.victimMac || '',
+      victimMac: mac,
       victimIp: extra.victimIp || '',
       ssid: extra.ssid || '',
       gatewayIp: extra.gatewayIp || '',
@@ -102,20 +114,46 @@ const credentialCapture = {
   },
 
   /**
-   * خريطة lastuser لكل عنوان MAC: آخر مستخدم + عدد مرات اقتناصه من نفس MAC
+   * خريطة lastuser لكل عنوان MAC:
+   *   lastuser → آخر مستخدم تم اقتناصه من هذا العنوان
+   *   count    → عدد مرات جلب lastuser بنجاح من هذا العنوان (مجموع captureCount)
+   *   users    → قائمة الأسماء المختلفة التي اقتُنصت من هذا العنوان
+   * السجلات الاصطناعية (التي تبدأ بـ "(") مثل علامات الانتحال لا تُحتسب.
    */
   getLastuserByMac() {
     const map = {};
     for (const c of credentials) {
-      const mac = (c.victimMac || '').toUpperCase().replace(/-/g, ':');
+      const username = String(c.username || '').trim();
+      if (!username || username.startsWith('(')) continue;
+      const mac = normalizeMac(c.victimMac);
       if (!mac) continue;
       if (!map[mac]) {
-        map[mac] = { lastuser: c.username, count: 0, lastAt: c.capturedAt, adapter: c.adapter || '' };
+        map[mac] = { lastuser: username, count: 0, users: [], lastAt: null, adapter: '' };
       }
-      map[mac].count += 1;
-      if (c.adapter) map[mac].adapter = c.adapter;
+      const entry = map[mac];
+      entry.count += Math.max(1, parseInt(c.captureCount, 10) || 1);
+      if (!entry.users.includes(username)) entry.users.push(username);
+      const at = c.lastSeenAt || c.capturedAt || null;
+      if (at && (!entry.lastAt || new Date(at) >= new Date(entry.lastAt))) {
+        entry.lastAt = at;
+        entry.lastuser = username;
+      }
+      if (c.adapter) entry.adapter = c.adapter;
     }
     return map;
+  },
+
+  /**
+   * إحصاءات lastuser الإجمالية (للاختبار والعرض)
+   */
+  getLastuserStats() {
+    const map = this.getLastuserByMac();
+    const macs = Object.keys(map);
+    return {
+      macsWithLastuser: macs.length,
+      totalFetches: macs.reduce((sum, m) => sum + map[m].count, 0),
+      uniqueUsers: [...new Set(macs.flatMap(m => map[m].users))].length,
+    };
   },
 
   // Build the list of candidate status URLs: the configured hotspot first,
